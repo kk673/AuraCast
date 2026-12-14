@@ -1,0 +1,17 @@
+<resources>
+    <dimen name="mirror_page_inset">24dp</dimen>
+    <dimen name="mirror_page_max_width">480dp</dimen>
+    <dimen name="mirror_control_gap">8dp</dimen>
+    <dimen name="mirror_action_height">56dp</dimen>
+    <dimen name="mirror_action_radius">18dp</dimen>
+    <dimen name="mirror_card_radius">26dp</dimen>
+    <dimen name="mirror_overlay_inset">12dp</dimen>
+    <dimen name="mirror_video_corner_inset">24dp</dimen>
+    <dimen name="mirror_video_control_gap">4dp</dimen>
+    <dimen name="mirror_icon_face">48dp</dimen>
+    <dimen name="mirror_icon_size">24dp</dimen>
+    <dimen name="mirror_compact_icon_size">16dp</dimen>
+    <dimen name="mirror_compact_button_height">36dp</dimen>
+    <dimen name="mirror_sheet_radius">20dp</dimen>
+    <dimen name="mirror_sheet_max_width">360dp</dimen>
+</resources>

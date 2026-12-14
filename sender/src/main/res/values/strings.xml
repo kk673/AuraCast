@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mirror_touch_service_name">AuraCast</string>
+    <string name="mirror_touch_permission_guide">AURA의 핀치·탭·드래그를 이 휴대폰으로 전달하려면 접근성 권한이 필요합니다.</string>
+    <string name="mirror_touch_settings_path">접근성 → 설치된 앱 → AuraCast에서 켜세요.</string>
+    <string name="mirror_touch_description">화면을 공유하는 동안 연결된 AURA에서 누른 위치에 탭과 드래그를 전달합니다.</string>
+</resources>

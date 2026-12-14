@@ -1,0 +1,11 @@
+<resources>
+    <color name="mirror_background">#FAFAFA</color>
+    <color name="mirror_surface">#FFFFFF</color>
+    <color name="mirror_text">#16181C</color>
+    <color name="mirror_secondary">#505862</color>
+    <color name="mirror_neutral">#EBEFF4</color>
+    <color name="mirror_divider">#D7DAE0</color>
+    <color name="mirror_accent">#0072DE</color>
+    <color name="mirror_on_accent">#FFFFFF</color>
+    <color name="mirror_error">#A12731</color>
+</resources>

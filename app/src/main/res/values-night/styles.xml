@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.AuraPhone" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">@color/mirror_accent</item>
+        <item name="android:windowBackground">@color/mirror_background</item>
+    </style>
+</resources>

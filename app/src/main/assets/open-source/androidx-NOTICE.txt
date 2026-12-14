@@ -1,0 +1,9 @@
+AndroidX libraries
+Copyright The Android Open Source Project
+
+Includes AndroidX XR SceneCore, Runtime, ARCore, and the AndroidX
+libraries they use. Licensed under the Apache License, Version 2.0.
+
+Source: https://android.googlesource.com/platform/frameworks/support/
+License: https://www.apache.org/licenses/LICENSE-2.0
+The license text is included in this archive as assets/open-source/kotlin-LICENSE.txt.
