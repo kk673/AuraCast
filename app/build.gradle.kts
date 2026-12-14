@@ -36,7 +36,10 @@ androidComponents {
 
 dependencies {
     implementation(project(":wire"))
-    implementation("androidx.xr.scenecore:scenecore:1.0.0")
+    implementation("androidx.xr.scenecore:scenecore:1.0.0") {
+        // AURA uses OpenXR for its XR session and spatial window.
+        exclude(group = "androidx.xr.arcore", module = "arcore-play-services")
+    }
     implementation("androidx.activity:activity-ktx:1.11.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime:2.9.4")
