@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.util.Log
 
@@ -35,7 +36,9 @@ internal class BluetoothPointer(
     private var sharedBleProfile = false
     private var bleRegistered = false
     private var leAbsoluteMouse = false
-    val usesLeAbsoluteMouse: Boolean get() = mode?.leAbsoluteMouse == true && leAbsoluteMouse
+    private val developerBuild = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    val usesLeAbsoluteMouse: Boolean get() = mode?.leAbsoluteMouse == true && leAbsoluteMouse &&
+        selected?.let { !canUseRelativeCompatibility(it) } != false
     private var closed = false
     var targetGeneration = 0
         private set
@@ -44,6 +47,7 @@ internal class BluetoothPointer(
     private val classicMode: PointerMode? get() = mode?.takeUnless { it.lowEnergy }
     val requestedProfile: PointerMode? get() = requestedMode
     fun localDeviceName(): String? = if (hasPermission()) adapter?.name?.takeIf { it.isNotBlank() } else null
+    fun bluetoothEnabled(): Boolean? = adapter?.takeIf { hasPermission() }?.isEnabled
     val inputPointerMode: PointerMode?
         get() = if (usesLeAbsoluteMouse) PointerMode.ABSOLUTE else mode
     val hasTarget: Boolean get() = selected != null && registered
@@ -53,7 +57,7 @@ internal class BluetoothPointer(
             val currentMode = mode ?: return false
             val target = selected ?: return false
             if (!currentMode.hasPointer || (bootHost == target && !currentMode.relative)) return false
-            return !currentMode.lowEnergy || ble?.canPoint(target, leAbsoluteMouse) == true
+            return !currentMode.lowEnergy || hasBlePointer(target)
         }
     val canType: Boolean
         get() {
@@ -223,6 +227,8 @@ internal class BluetoothPointer(
             else if (selected == device) {
                 selected = null
                 pressedKey = null
+                latestReport = null
+                releaseReport = null
                 targetGeneration++
                 status("저전력 키보드 전송 대상이 끊겼습니다.")
             } else if (mode.iPadComposite) {
@@ -270,8 +276,21 @@ internal class BluetoothPointer(
         emptyList()
     }
 
-    fun hasBleKeyboardAndPointer(device: BluetoothDevice): Boolean =
-        ble?.let { it.canType(device) && it.canPoint(device, leAbsoluteMouse) } == true
+    fun hasBleKeyboard(device: BluetoothDevice): Boolean = ble?.canType(device) == true
+
+    private fun canUseRelativeCompatibility(device: BluetoothDevice) = developerBuild &&
+        mode == PointerMode.mirrorBleInput && leAbsoluteMouse && ble?.canPoint(device, true) != true &&
+        ble?.canPoint(device, false) == true
+
+    val usesRelativeCompatibility: Boolean get() = selected?.let(::canUseRelativeCompatibility) == true
+
+    fun hasBlePointer(device: BluetoothDevice): Boolean =
+        ble?.canPoint(device, leAbsoluteMouse) == true || canUseRelativeCompatibility(device)
+
+    fun hasBleKeyboardAndPointer(device: BluetoothDevice): Boolean = hasBleKeyboard(device) && hasBlePointer(device)
+
+    fun linkedBleDevices(): List<BluetoothDevice> =
+        if (mode?.lowEnergy == true && hasPermission()) ble?.linkedDevices().orEmpty() else emptyList()
 
     fun pairedDevices(): List<BluetoothDevice> = if (registered && hasPermission()) {
         adapter?.bondedDevices.orEmpty().toList()
@@ -297,16 +316,31 @@ internal class BluetoothPointer(
         }
     }
 
-    fun reconnect(device: BluetoothDevice) {
+    fun reconnect(device: BluetoothDevice, leOnly: Boolean = false) {
         if (!registered || !hasPermission() || !acceptsConnection(device) ||
             device.bondState != BluetoothDevice.BOND_BONDED) return
-        if (mode?.lowEnergy == true) ble?.reconnect(device)
+        if (mode?.lowEnergy == true) ble?.reconnect(device, leOnly)
+        else if (leOnly) return
         else proxy?.connect(device)
     }
 
-    fun refreshBleAdvertising(): Boolean =
+    fun hasEstablishedLeLink(device: BluetoothDevice): Boolean =
+        mode == PointerMode.mirrorBleInput && ble?.hasEstablishedLeLink(device) == true
+
+    fun requestBleServiceChange(device: BluetoothDevice): Boolean =
+        mode == PointerMode.mirrorBleInput && ble?.requestServiceChange(device) == true
+
+    fun refreshSelectedBleInput(): Boolean =
+        selected?.let(::requestBleServiceChange) == true
+
+    fun forgetBleInput(addresses: Set<String>) {
+        disconnectPeers { it.address in addresses }
+        BleKeyboardPeripheral.forgetSubscriptions(context, addresses)
+    }
+
+    fun refreshBleAdvertising(restart: Boolean = false): Boolean =
         registered && mode?.lowEnergy == true && hasPermission() && adapter?.isEnabled == true &&
-            ble?.refreshAdvertising() == true
+            ble?.refreshAdvertising(restart) == true
 
     fun select(device: BluetoothDevice, label: String) {
         if (device !in connectedDevices()) {
@@ -315,8 +349,8 @@ internal class BluetoothPointer(
         }
         release()
         if (!releaseKey(discardPendingPress = true)) {
-            stop()
-            return
+            recoverFailedRelease()
+            if (device !in connectedDevices()) return
         }
         selected = device
         targetGeneration++
@@ -327,7 +361,7 @@ internal class BluetoothPointer(
     fun clearTarget() {
         release()
         if (!releaseKey(discardPendingPress = true)) {
-            stop()
+            recoverFailedRelease()
             return
         }
         if (selected == null) return
@@ -352,7 +386,7 @@ internal class BluetoothPointer(
         if (!registered || !hasPermission()) return false
         val mode = mode ?: return false
         if (!mode.hasPointer || (bootHost == target && !mode.relative)) return false
-        if (mode.lowEnergy && ble?.canPoint(target, leAbsoluteMouse) != true) {
+        if (mode.lowEnergy && !hasBlePointer(target)) {
             status("이 기기가 포인터 보고서를 구독하지 않았습니다.")
             return false
         }
@@ -424,9 +458,18 @@ internal class BluetoothPointer(
         }
     }
 
+    fun recoverFailedRelease() {
+        val peripheral = ble
+        if (mode?.lowEnergy == true && peripheral != null) {
+            val target = selected ?: return
+            peripheral.disconnectPeers { it == target }
+        } else stop()
+    }
+
     private fun sendPointerReport(target: BluetoothDevice, mode: PointerMode, report: ByteArray): Boolean {
         return if (mode.lowEnergy) {
-            ble?.sendPointer(target, report, leAbsoluteMouse) == true
+            val absolute = mode.leAbsoluteMouse && report.size == PointerReports.ABSOLUTE_MOUSE_REPORT_SIZE
+            ble?.sendPointer(target, report, absolute) == true
         } else if (bootHost == target) {
             mode.relative && proxy?.sendReport(target, PointerReports.POINTER_REPORT_ID, report.copyOf(3)) == true
         } else {

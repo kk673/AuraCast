@@ -1,6 +1,12 @@
-# AuraCast 0.3.0
+# AuraCast 0.3.1
 
 AuraCast는 스마트폰이나 태블릿 화면과 소리를 XREAL AURA로 보내고, AURA의 손 핀치·퍽·키보드로 원본 기기를 조작하는 앱입니다. 양쪽 기기를 같은 Wi‑Fi에 연결합니다.
+
+## 0.3.1에서 달라진 점
+
+- 등록된 iPhone·iPad의 Bluetooth 입력이 다시 연결되는 흐름을 개선했습니다. 영상과 소리만 먼저 연결한 뒤 Bluetooth 입력을 설정할 수 있습니다.
+- AURA에서 **키보드 입력**과 **핀치 입력**의 연결 상태를 각각 보여줍니다. 상태는 각 기기에서 실제 타건과 포인터 조작으로 확인할 수 있습니다.
+- iPhone·iPad 미러링에서는 하단의 뒤로가기·홈·멀티태스킹·제어 센터 버튼이 기본으로 표시됩니다. **설정 → 입력 → 하단 탐색 버튼**에서 바꿀 수 있고, 기존 설정은 유지됩니다.
 
 ## 주요 기능
 
@@ -12,16 +18,17 @@ AuraCast는 스마트폰이나 태블릿 화면과 소리를 XREAL AURA로 보�
 - **전송 해상도와 프레임레이트, 소리 시간차를 조절합니다.** Android 해상도는 자동 또는 원본의 50·70·100%, 프레임레이트는 30·60fps 중 선택합니다. 최초 기본값은 70%·30fps입니다. 현재 해상도와 최근 1초의 수신·출력 FPS를 표시하고 영상과 소리의 시간차는 ±500ms 범위에서 보정할 수 있습니다.
 - **미러링 중 Android 화면 밝기와 볼륨을 낮춥니다.** 소리 공유가 시작되면 스마트폰의 미디어 볼륨을 낮춥니다. 밝기 낮추기를 켜면 0~50% 범위에서 밝기를 설정할 수 있습니다. 공유가 끝나면 앱이 조절한 설정을 복원합니다.
 
-실기기 확인 대상은 XREAL AURA, 갤럭시 Z 폴드7, M1 iPad입니다. iPadOS 버전이나 Bluetooth 상태에 따라 다시 연결해야 할 수 있습니다.
+M1 iPad에서 앱 재실행과 미러링 중 입력만 재연결을 각각 3회 확인했습니다. 저장된 페어링으로 15초 안에 실제 클릭과 타건이 돌아왔습니다. 폴드7과 M1 iPad를 오갈 때도 양쪽 입력을 확인했고, AURA 재부팅 뒤에는 iPad에서 미러링만 다시 선택해 포인터와 키보드를 사용할 수 있었습니다. iPhone 12 mini에서는 AssistiveTouch를 켠 상태로 포인터 조작을 확인했습니다.
 
 ## 설치 파일
 
-| 설치할 기기 | APK |
-| --- | --- |
-| XREAL AURA | `AuraCast_Xreal-Aura.apk` |
-| Android 스마트폰 | `AuraCast_Smartphone.apk` |
+| 설치할 기기 | 버전 | APK |
+| --- | --- | --- |
+| XREAL AURA | 0.3.1 | `AuraCast_Xreal-Aura.apk` |
+| Android 스마트폰 | 0.3.0 | `AuraCast_Smartphone.apk` |
+| iPhone·iPad | 기기 기본 화면 미러링 사용 | 별도 설치 없음 |
 
-두 앱 모두 기기에는 **AuraCast**로 표시됩니다.
+두 앱 모두 기기에는 **AuraCast**로 표시됩니다. [GitHub 릴리스](https://github.com/kk673/AuraCast/releases)
 
 ### Android 연결
 
@@ -32,9 +39,10 @@ AuraCast는 스마트폰이나 태블릿 화면과 소리를 XREAL AURA로 보�
 
 ### iPhone·iPad 연결
 
-1. AURA 앱에서 **iPhone · iPad**를 열고, 화면의 **AURA 입력 연결** 안내에 따라 iPhone·iPad의 Bluetooth 설정에서 AURA와 페어링합니다.
-2. iPhone·iPad의 **제어 센터 → 화면 미러링**에서 `AuraCast_XXXX`를 선택합니다. 영상과 소리는 AirPlay로 전송되며, 입력은 Bluetooth로 전달됩니다. iPhone·iPad에는 별도 앱을 설치할 필요가 없습니다.
-3. AirPlay 목록에 AURA가 보이지 않으면 AURA의 검색을 갱신합니다. 그래도 보이지 않으면 iPhone·iPad의 Wi‑Fi를 껐다 켠 뒤 목록을 다시 엽니다.
+1. AURA의 AuraCast에서 **iPhone · iPad**를 엽니다. iPhone·iPad의 **제어 센터 → 화면 미러링**에서 `AuraCast_XXXX`를 선택합니다. 목록에 없다면 AURA의 **목록에 없나요? → 검색 갱신**을 누른 뒤 미러링 목록을 다시 엽니다.
+2. 입력을 처음 연결할 때는 AuraCast의 **Bluetooth 입력 연결**을 누르고 근처 기기 권한을 허용합니다. 미러링 중에는 하단 **설정 → 입력 → AURA 입력 연결**에서 진행할 수 있습니다. iPhone·iPad의 **설정 → Bluetooth**에서 AURA가 안내하는 이름을 선택하고 각 기기에 표시되는 페어링 요청을 수락합니다. Bluetooth 목록에 이름이 없다면 AuraCast에서 **Bluetooth 다시 검색**을 누릅니다.
+3. **iPhone에서 핀치나 퍽을 쓰려면** iPhone의 **설정 → 손쉬운 사용 → 터치 → AssistiveTouch**를 켭니다. [Apple 포인터 연결 안내](https://support.apple.com/ko-kr/111775)
+4. **키보드 입력**과 **핀치 입력** 상태를 확인하고 원본의 입력란에서 클릭과 타건을 시험합니다. 이미 등록한 기기는 미러링할 때 입력 자동 연결을 시도합니다. 연결 표시가 있는데 조작이 되지 않으면 **설정 → 입력 → AURA 입력 연결 → 입력이 안 될 때 · 입력 정보 다시 보내기**를 누릅니다.
 
 ## 소스와 빌드
 

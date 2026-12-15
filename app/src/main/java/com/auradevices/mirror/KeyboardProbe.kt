@@ -263,7 +263,7 @@ internal class KeyboardProbe(
         pending = null
         val cancelled = active
         active = null
-        if (cancelled != null && !pointer.releaseKey(discardPendingPress = true)) pointer.stop()
+        if (cancelled != null && !pointer.releaseKey(discardPendingPress = true)) pointer.recoverFailedRelease()
         editor?.finishLocalComposition()
         cancelled?.result?.text = "전송이 중지됐습니다. 원본 입력 결과를 확인하세요."
         cancelled?.finished?.invoke(false)
@@ -365,10 +365,10 @@ internal class KeyboardProbe(
                 if (!release) {
                     advance()
                 } else if (!pointer.releaseKey { sent ->
-                        if (!sent && active === command) pointer.stop()
+                        if (!sent && active === command) pointer.recoverFailedRelease()
                         confirmed(sent, 0, ::advance)
                     }) {
-                    pointer.stop()
+                    pointer.recoverFailedRelease()
                     cancel()
                 }
             }

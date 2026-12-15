@@ -2,6 +2,12 @@ package com.auradevices.mirror
 
 internal fun isIpadBinding(key: String) = key == "device:ios" || key.startsWith("device:ios:")
 
+internal fun inputBoundToAnotherIpad(bindings: Map<String, *>, address: String, source: String): Boolean =
+    bindings.any { (key, value) ->
+        value == address && ((key.startsWith("device:ios:") && key != "device:$source") ||
+            (key.startsWith("ipad-bond:ios:") && key != "ipad-bond:$source"))
+    }
+
 internal fun inputBoundToOtherPlatform(bindings: Map<String, *>, address: String, airPlay: Boolean): Boolean =
     bindings.any { (key, value) ->
         if (value != address) return@any false
@@ -27,6 +33,17 @@ internal fun <Device> matchingMirrorInput(
     val name = senderName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return devices.singleOrNull { name.equals(nameOf(it)?.trim(), ignoreCase = true) }
 }
+
+internal fun <Device> matchingIpadBond(
+    devices: List<Device>,
+    savedBondAddress: String?,
+    savedHidAddress: String?,
+    senderName: String?,
+    addressOf: (Device) -> String,
+    nameOf: (Device) -> String?,
+): Device? = devices.firstOrNull { addressOf(it) == savedBondAddress }
+    ?: devices.firstOrNull { addressOf(it) == savedHidAddress }
+    ?: matchingMirrorInput(devices, null, senderName, false, addressOf, nameOf)
 
 internal fun <Device> uniqueUnnamedHidAlias(
     devices: List<Device>,

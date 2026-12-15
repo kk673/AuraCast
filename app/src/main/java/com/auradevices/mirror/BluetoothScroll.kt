@@ -53,6 +53,6 @@ internal class BluetoothScroll(private val view: View, private val pointer: Blue
         if (!pageKeyPending) return
         pageKeyPending = false
         view.removeCallbacks(releasePageKey)
-        if (!pointer.releaseKey()) pointer.stop()
+        if (!pointer.releaseKey()) pointer.recoverFailedRelease()
     }
 }

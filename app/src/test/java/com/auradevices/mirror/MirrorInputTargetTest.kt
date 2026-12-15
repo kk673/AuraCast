@@ -41,6 +41,34 @@ class MirrorInputTargetTest {
         assertNull(uniqueUnnamedHidAlias(listOf(alias.copy(address = "C1:00:00:00:00:01")), Peer::address, Peer::name))
     }
 
+    @Test fun ipadReconnectPrefersItsRememberedBondAfterRename() {
+        val renamed = ipad.copy(name = "Renamed iPad")
+        val sameName = ipad.copy(address = "other-bond")
+        val devices = listOf(sameName, renamed, fold)
+        assertEquals(renamed, matchingIpadBond(devices, ipad.address, "old-hid", ipad.name, Peer::address, Peer::name))
+        assertEquals(renamed, matchingIpadBond(devices, null, ipad.address, null, Peer::address, Peer::name))
+    }
+
+    @Test fun ipadReconnectUsesUniqueNameAfterOldBondIsRemoved() {
+        val repaired = ipad.copy(address = "new-bond")
+        val ambiguous = repaired.copy(address = "another-bond")
+        assertEquals(repaired, matchingIpadBond(listOf(fold, repaired), ipad.address, "old-hid", ipad.name, Peer::address, Peer::name))
+        assertNull(matchingIpadBond(listOf(repaired, ambiguous), ipad.address, "old-hid", ipad.name, Peer::address, Peer::name))
+    }
+
+    @Test fun ipadCannotClaimAnEndpointOrBondAlreadyBoundToAnotherAppleSource() {
+        val bindings = mapOf(
+            "device:ios" to "old-version",
+            "device:ios:ipad" to "ipad-hid",
+            "ipad-bond:ios:ipad" to ipad.address,
+        )
+        for (address in listOf("ipad-hid", ipad.address)) {
+            assertTrue(inputBoundToAnotherIpad(bindings, address, "ios:iphone"))
+            assertFalse(inputBoundToAnotherIpad(bindings, address, "ios:ipad"))
+        }
+        assertFalse(inputBoundToAnotherIpad(bindings, "old-version", "ios:iphone"))
+    }
+
     @Test fun neitherPlatformCanReclaimItsOldConnectionOnTheOtherPlatformScreen() {
         val bindings = mapOf(
             "device:fold-source" to fold.address,

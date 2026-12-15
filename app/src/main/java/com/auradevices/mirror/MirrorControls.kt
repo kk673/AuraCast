@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -82,7 +83,7 @@ internal class MirrorControls(
     var androidText: ((EditorFocus, VideoWire.TextOperation) -> Boolean)? = null
     private val directTextReady: Boolean get() = androidText != null && remoteFocus?.directText == true
     private var shownEditor: EditorFocus? = null
-    private var ipadKeyboardHint = false
+    private var ipadKeyboardPendingUntil = 0L
     private var ipadOpenedKeyboard = false
     val ipadAutoKeyboardEnabled: Boolean
         get() = preferences.getBoolean("ipad-auto-keyboard", true)
@@ -91,6 +92,7 @@ internal class MirrorControls(
     private var inputPaused = false
     private var reconnectAttempts = 0
     private var nextReconnectMs = 0L
+    private val ipadRecovery = IpadInputRecovery()
     private val handler = Handler(Looper.getMainLooper())
     private val recover = Runnable { recoverInput() }
     private var targetLabel: String? = null
@@ -102,15 +104,16 @@ internal class MirrorControls(
     private val androidDevicePickers = mutableListOf<Button>()
     private var ipadWaiting: IpadPairingViews? = null
     private var ipadSheet: IpadPairingViews? = null
-    private var ipadWaitingCheckExpired = false
-    private val finishIpadWaitingCheck = Runnable {
-        ipadWaitingCheckExpired = true
-        updateIpadPairingPanels()
-    }
     private var ipadSetupError: String? = null
     private var refreshingIpadAdvertising = false
     private var ipadBondSnapshot: Set<String>? = null
-    private class IpadPairingViews(val guide: TextView, val action: Button, val feedback: TextView)
+    private class IpadPairingViews(
+        val inputStatus: TextView,
+        val guide: TextView,
+        val action: Button,
+        val confirm: Button,
+        val help: Button,
+    )
     private class IpadHidAlias(val endpoint: BluetoothDevice, val bond: BluetoothDevice, val confirmed: Boolean)
     private var pendingRegistration: (() -> Unit)? = null
     private var usePageKeys = false
@@ -118,6 +121,8 @@ internal class MirrorControls(
     private var setupPanel: LinearLayout? = null
     private var setupButton: View? = null
     private var cursor = ProbePoint(0.5f, 0.5f)
+    private var relativeHover: ProbePoint? = null
+    private var relativeHoverTarget = -1
     private val pointer = MirrorBluetooth.pointer(activity)
     private val gesture = AbsolutePointerGesture(pointer)
     private val scroll = BluetoothScroll(picture, pointer)
@@ -199,7 +204,7 @@ internal class MirrorControls(
             })
         }
         navigationButtons = addControlRow(*navigationActions.toTypedArray())
-        picture.navigationRowVisible = preferences.getBoolean("navigation-buttons", false)
+        picture.navigationRowVisible = preferences.getBoolean("navigation-buttons", airPlay)
         navigationButtons.visibility = if (picture.navigationRowVisible) View.VISIBLE else View.GONE
         updateIpadNavigationButtons()
         overlay.addView(navigationButtons, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT))
@@ -418,7 +423,7 @@ internal class MirrorControls(
                     isChecked = ipadAutoKeyboardEnabled
                     setOnCheckedChangeListener { _, enabled ->
                         preferences.edit().putBoolean("ipad-auto-keyboard", enabled).apply()
-                        updateIpadKeyboardFocus(false, appearedAfterTap = false)
+                        updateIpadKeyboardFocus(false)
                     }
                 })
                 setting(inputSetupTitle, inputGroup) { showMenu() }
@@ -871,107 +876,183 @@ internal class MirrorControls(
         fun <T : View> add(view: T): T = view.also {
             panel.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.dp(6) })
         }
-        val views = IpadPairingViews(
-            add(activity.mirrorText("", 14f, 20f, R.color.mirror_secondary)),
-            add(activity.mirrorButton(START_IPAD_PAIRING, accent = true, action = ::advanceIpadPairing)),
-            add(activity.mirrorText("", 14f, 20f, R.color.mirror_secondary)),
-        )
-        add(activity.mirrorText("재연결 주의사항", 14f, 20f, medium = true))
+        val inputStatus = add(activity.mirrorText("", 14f, 20f, R.color.mirror_secondary).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        })
+        val guide = add(activity.mirrorText("", 14f, 20f, R.color.mirror_secondary))
         add(activity.mirrorText(
-            "Bluetooth를 껐다 켜거나 기기를 재부팅하면 ‘연결됨’으로 보여도 키보드와 포인터가 작동하지 않을 수 있습니다.\n" +
-                "입력이 안 되면 iPhone·iPad의 설정 → Bluetooth에서 Bluetooth를 껐다 켠 뒤 기존 AURA 항목을 선택하세요. " +
-                "그래도 안 되면 AURA 항목에서 ‘이 기기 지우기’를 누르고 다시 페어링하세요.",
+            "iPhone에서 핀치나 퍽을 쓰려면 iPhone의 설정 → 손쉬운 사용 → 터치 → AssistiveTouch를 켜세요.",
             14f, 20f, R.color.mirror_secondary,
         ))
-        return views
+        return IpadPairingViews(
+            inputStatus,
+            guide,
+            add(activity.mirrorButton("Bluetooth 입력 연결", accent = true, action = ::advanceIpadPairing)),
+            add(activity.mirrorButton("같은 기기 연결 확인", action = ::confirmIpadAlias)),
+            add(activity.mirrorButton("연결이 안 되나요?") {
+                AlertDialog.Builder(activity)
+                    .setTitle("iPhone·iPad Bluetooth 입력")
+                    .setMessage(
+                        "화면을 보내는 iPhone·iPad의 설정 → Bluetooth에서 AURA 이름을 선택하고 페어링 요청을 확인하세요. 이미 등록했다면 ‘나의 기기’에서 AURA를 누르세요.\n\n" +
+                            "AURA의 시스템 Bluetooth 설정을 열었다면 닫고 AuraCast로 돌아와 ‘Bluetooth 다시 검색’을 누르세요. 등록된 기기는 AuraCast에서 자동으로 다시 연결합니다.\n\n" +
+                            "iPhone에서 핀치나 퍽이 동작하지 않으면 AssistiveTouch → 기기에서 AURA가 포인터 기기로 표시되는지 확인하세요. 계속 연결에 실패하면 선택한 iPhone·iPad만 처음부터 다시 연결할 수 있습니다.",
+                    )
+                    .setNeutralButton("처음부터 다시 연결") { _, _ -> showIpadReset() }
+                    .setPositiveButton("닫기", null)
+                    .show()
+            }),
+        )
+    }
+
+    private fun ipadInputStatus(keyboardReady: Boolean, pinchReady: Boolean): String {
+        val keyboard = if (keyboardReady) "연결됨" else "연결 대기 중"
+        val pinch = if (pinchReady) "연결됨" else "연결 대기 중"
+        return "키보드 입력 · $keyboard\n핀치 입력 · $pinch"
     }
 
     @SuppressLint("MissingPermission")
     private fun updateIpadPairingPanels() {
         updateIpadNavigationButtons()
         if (ipadWaiting == null && ipadSheet == null) return
-        val connected = if (pointer.mode == ipadProfile) pointer.connectedDevices() else emptyList()
-        val known = savedIpadAddresses()
-        val snapshot = ipadBondSnapshot
-        val alias = if (ipadSourceActive) findIpadHidAlias(connected) else null
-        val waitingDevices = if (ipadSourceActive) emptyList() else connected.filter {
-            !boundToOtherPlatform(it.address) &&
-                (it.address in known || (snapshot != null && it.address !in snapshot)) &&
-                pointer.hasBleKeyboardAndPointer(it)
-        }
-        val device = if (ipadSourceActive) matchingInputDevice(connected) ?:
-            alias?.takeIf { it.confirmed }?.endpoint else waitingDevices.singleOrNull()
-        val name = pointer.localDeviceName()?.let { "‘$it’" } ?: "AURA 기기 이름"
         val registered = pointer.mode == ipadProfile
-        val starting = !registered && pointer.requestedProfile == ipadProfile
-        val ready = if (ipadSourceActive) registered && device != null else waitingDevices.isNotEmpty()
-        if (ready && device?.let(pointer::hasBleKeyboardAndPointer) == true) onIpadInputReady()
-        val waitingFailure = !ipadSourceActive && !ready && (ipadWaitingCheckExpired || ipadSetupError != null)
-        val pairedName = device?.name
+        val starting = !registered && (pointer.requestedProfile == ipadProfile || pendingRegistration != null)
+        val linked = if (registered) pointer.linkedBleDevices() else emptyList()
+        val readyDevices = if (registered) pointer.connectedDevices() else emptyList()
+        val alias = if (ipadSourceActive) findIpadHidAlias(readyDevices) else null
+        val waiting = if (!ipadSourceActive) linked.filter(::isWaitingIpadDevice) else emptyList()
+        val waitingTarget = waiting.firstOrNull(pointer::hasBleKeyboardAndPointer) ?: waiting.singleOrNull()
+        val activeLink = if (ipadSourceActive) matchingInputDevice(linked) else null
+        val keyboardReady = if (ipadSourceActive) registered && pointer.canType else waitingTarget?.let(pointer::hasBleKeyboard) == true
+        val pinchReady = if (ipadSourceActive) registered && pointer.canPoint else waitingTarget?.let(pointer::hasBlePointer) == true
+        val ready = keyboardReady && pinchReady
+        if (ready) onIpadInputReady()
+        val inputStatus = ipadInputStatus(keyboardReady, pinchReady)
+        val confirmAlias = !inputPaused && videoReady() && alias?.confirmed == false && matchingInputDevice(readyDevices) == null
+        val name = pointer.localDeviceName()?.let { "‘$it’" } ?: "AURA 이름"
+        val bluetoothOff = pointer.bluetoothEnabled() == false
         val guide = when {
-            ready && !ipadSourceActive -> "AURA 입력 연결됨. 연결된 iPhone·iPad에서 화면 미러링을 시작하세요."
-            ready && pointer.canType && pointer.canPoint -> "AURA 입력 연결됨"
-            ready -> "화면을 보내는 기기에 AURA 입력을 연결하는 중입니다."
-            alias != null -> "화면을 보내는 기기에서 Bluetooth를 연결했다면 입력 연결을 확인하세요."
-            waitingFailure && ipadSetupError != null -> "Bluetooth 입력이 연결되지 않았습니다."
-            waitingFailure && registered ->
-                "Bluetooth 입력이 연결되지 않았습니다. iPhone·iPad의 설정 → Bluetooth에서 ${name}을 선택하세요."
-            waitingFailure && !starting ->
-                "AURA 입력이 연결되지 않았습니다. ‘${START_IPAD_PAIRING}’을 눌러주세요."
-            waitingFailure -> "Bluetooth 입력이 아직 연결되지 않았습니다. AURA가 검색을 준비하고 있습니다."
-            !ipadSourceActive && handler.hasCallbacks(finishIpadWaitingCheck) ->
-                "AURA 키보드와 포인터의 입력 연결을 확인하고 있습니다."
-            starting -> "iPhone·iPad의 Bluetooth 목록에 AURA를 표시하는 중입니다."
-            registered -> "화면을 보낼 iPhone·iPad의 설정 → Bluetooth에서 ${name}을 선택하세요."
-            else -> "AURA에서 핀치·퍽·키보드로 조작하려면 iPhone·iPad를 AURA와 Bluetooth로 연결하세요."
-        }
-        val feedback = ipadSetupError ?: when {
-            refreshingIpadAdvertising -> "AURA를 다시 검색할 수 있도록 준비하고 있습니다."
-            ready -> pairedName.orEmpty()
-            registered && ipadSourceActive -> senderName?.let { "화면을 보내는 기기 · $it" }.orEmpty()
-            else -> ""
+            ready && !ipadSourceActive -> "iPhone·iPad의 제어 센터에서 화면 미러링을 시작하세요."
+            ready -> if (pointer.usesRelativeCompatibility) "상대 포인터로 연결됐습니다. 커서 위치에서 클릭합니다." else ""
+            confirmAlias -> "화면을 보내는 기기에서 $name 항목을 연결했다면 아래에서 확인하세요."
+            bluetoothOff -> "iPhone·iPad를 조작하려면 AURA에서 Bluetooth를 켜세요."
+            ipadSetupError != null -> ipadSetupError.orEmpty()
+            inputPaused -> "키보드와 포인터를 다시 쓰려면 Bluetooth 입력 연결을 누르세요."
+            starting || refreshingIpadAdvertising -> "iPhone·iPad에서 AURA를 찾을 수 있도록 준비하는 중입니다."
+            keyboardReady -> "키보드는 사용할 수 있습니다. 핀치 입력이 돌아오지 않으면 Bluetooth 다시 연결을 누르세요."
+            pinchReady -> "키보드가 연결될 때까지 iPhone·iPad의 Bluetooth 설정에서 $name 항목을 확인하세요."
+            activeLink != null || waiting.isNotEmpty() ->
+                "Bluetooth 연결을 확인했습니다. iPhone·iPad에 페어링 요청이 뜨면 수락하고 키보드와 포인터가 연결될 때까지 기다리세요."
+            registered -> "화면을 보낼 iPhone·iPad에서 설정 → Bluetooth를 열고 $name 항목을 선택하세요."
+            else -> "iPhone·iPad를 AURA에서 조작하려면 Bluetooth 입력 연결을 누르세요."
         }
         for (views in listOfNotNull(ipadWaiting, ipadSheet)) {
+            if (views.inputStatus.text != inputStatus) views.inputStatus.text = inputStatus
             views.guide.text = guide
-            views.guide.setTextColor(activity.getColor(if (waitingFailure) R.color.mirror_error else R.color.mirror_secondary))
+            views.guide.visibility = if (guide.isEmpty()) View.GONE else View.VISIBLE
+            views.guide.setTextColor(activity.getColor(if (!ready && ipadSetupError != null) R.color.mirror_error else R.color.mirror_secondary))
             views.action.visibility = if (ready) View.GONE else View.VISIBLE
             views.action.isEnabled = !starting && !refreshingIpadAdvertising
             views.action.text = when {
-                alias != null -> "같은 기기 연결 확인"
-                starting -> "Bluetooth 준비 중"
-                registered -> "AURA 이름 다시 검색"
-                else -> START_IPAD_PAIRING
+                starting || refreshingIpadAdvertising -> "Bluetooth 준비 중"
+                bluetoothOff -> "AURA Bluetooth 설정 열기"
+                activeLink != null && !inputPaused && !pointer.hasBleKeyboardAndPointer(activeLink) -> "Bluetooth 다시 연결"
+                registered && !inputPaused -> "Bluetooth 다시 검색"
+                else -> "Bluetooth 입력 연결"
             }
-            views.feedback.text = feedback
-            views.feedback.visibility = if (feedback.isEmpty()) View.GONE else View.VISIBLE
+            views.confirm.visibility = if (confirmAlias && !ready) View.VISIBLE else View.GONE
+            views.help.visibility = if (ready && !ipadSourceActive) View.GONE else View.VISIBLE
         }
     }
 
+    private fun confirmIpadAlias() {
+        if (inputPaused || !ipadSourceActive || !videoReady()) return
+        val devices = pointer.connectedDevices()
+        if (matchingInputDevice(devices) != null) return
+        findIpadHidAlias(devices)?.let { selectTarget(it.endpoint, it.bond) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun showIpadReset() {
+        val names = pointer.pairedDevices().associate { it.address to it.name }
+        val saved = preferences.all.keys.filter(::isIpadBinding).map { it.removePrefix("device:") }.sorted()
+        if (saved.isEmpty()) {
+            AlertDialog.Builder(activity).setTitle("처음부터 다시 연결")
+                .setMessage("AURA Bluetooth 설정에서 해당 iPhone·iPad를 지우세요. iPhone·iPad에서도 Bluetooth 목록의 AURA를 지운 뒤 AuraCast로 돌아오세요.")
+                .setPositiveButton("AURA Bluetooth 설정") { _, _ -> openAuraBluetoothSettings() }
+                .setNegativeButton("취소", null).show()
+            return
+        }
+        val labels = saved.map { source ->
+            val address = preferences.getString("ipad-bond:$source", null)
+                ?: preferences.getString("device:$source", null)
+            val name = preferences.getString("ipad-name:$source", null) ?: names[address] ?: "iPhone·iPad"
+            listOfNotNull(name, address?.takeLast(8)).joinToString(" · ")
+        }
+        AlertDialog.Builder(activity).setTitle("다시 연결할 기기 선택")
+            .setItems(labels.toTypedArray()) { _, index -> confirmIpadReset(saved[index], labels[index]) }
+            .setNegativeButton("취소", null).show()
+    }
+
+    private fun confirmIpadReset(source: String, label: String) {
+        AlertDialog.Builder(activity).setTitle("$label 연결 초기화")
+            .setMessage("AuraCast 기록을 지운 뒤 AURA Bluetooth 설정을 엽니다. AURA에서 이 기기를 지우고 iPhone·iPad에서도 AURA를 지우세요. AuraCast로 돌아와 Bluetooth 입력 연결을 누르면 새로 연결할 수 있습니다.")
+            .setPositiveButton("기록 지우고 설정 열기") { _, _ ->
+                val keys = listOf("device:$source", "ipad-bond:$source")
+                val addresses = keys.mapNotNull { preferences.getString(it, null) }.toSet()
+                if (sourceKey == source) disconnectInput()
+                pointer.forgetBleInput(addresses)
+                preferences.edit().apply {
+                    (keys + listOf("profile:$source", "ipad-name:$source")).forEach { remove(it) }
+                }.apply()
+                updateIpadPairingPanels()
+                openAuraBluetoothSettings()
+            }
+            .setNegativeButton("취소", null).show()
+    }
+
+    private fun openAuraBluetoothSettings() {
+        try {
+            activity.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            showStatus("AURA의 시스템 설정에서 Bluetooth를 열어주세요.")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private fun advanceIpadPairing() {
+        if (pointer.bluetoothEnabled() == false) {
+            openAuraBluetoothSettings()
+            return
+        }
         inputPaused = false
         ipadSetupError = null
-        if (!ipadSourceActive) startIpadWaitingCheck()
-        if (ipadSourceActive && videoReady() && matchingInputDevice(pointer.connectedDevices()) == null) {
-            val alias = findIpadHidAlias(pointer.connectedDevices())
-            if (alias != null) {
-                selectTarget(alias.endpoint, alias.bond)
-                return
-            }
-        }
         onIpadInputSearch()
         if (pointer.mode != ipadProfile) {
             register(ipadProfile, exposeBattery = true)
+            updateIpadPairingPanels()
             return
         }
-        reconnectAttempts = 1
-        refreshingIpadAdvertising = pointer.refreshBleAdvertising()
+        ipadRecovery.reset()
+        refreshingIpadAdvertising = pointer.refreshBleAdvertising(restart = pointer.linkedBleDevices().isEmpty())
         if (!refreshingIpadAdvertising) {
             ipadSetupError = "Bluetooth 검색을 시작할 수 없습니다. AURA에서 Bluetooth를 켜고 다시 시도하세요."
         }
         updateIpadPairingPanels()
+        scheduleRecovery()
     }
 
     fun canPoint() = MirrorBluetooth.owner === this && airPlay && videoReady() && activity.hasWindowFocus() && pointer.canPoint
+
+    fun moveRelativePointer(position: ProbePoint?): Boolean {
+        if (!canPoint() || !pointer.usesRelativeCompatibility || position == null) {
+            relativeHover = null
+            return false
+        }
+        val previous = relativeHover.takeIf { relativeHoverTarget == pointer.targetGeneration }
+        relativeHoverTarget = pointer.targetGeneration
+        relativeHover = position
+        return previous == null || previous == position || pointer.send(PointerReports.relativeMove(false, previous, position))
+    }
 
     fun preparePointer(position: ProbePoint) {
         if (!canPoint()) return
@@ -1021,6 +1102,7 @@ internal class MirrorControls(
     }
 
     fun invalidateFrame() {
+        relativeHover = null
         cancelPointer()
         keyboard.cancel()
     }
@@ -1032,7 +1114,7 @@ internal class MirrorControls(
         keyboard.close()
         remoteFocus = null
         shownEditor = null
-        ipadKeyboardHint = false
+        ipadKeyboardPendingUntil = 0L
         ipadOpenedKeyboard = false
         setSettingsVisible(false)
         targetLabel = null
@@ -1040,10 +1122,8 @@ internal class MirrorControls(
         sourceActive = false
         sourceKey = null
         senderName = null
-        val wasIpadSource = ipadSourceActive
         ipadSourceActive = false
         handler.removeCallbacks(recover)
-        if (wasIpadSource) startIpadWaitingCheck()
         setupPanel?.visibility = View.GONE
         setupButton?.visibility = View.VISIBLE
         updateIpadPairingPanels()
@@ -1052,7 +1132,6 @@ internal class MirrorControls(
 
     fun stop() {
         endSession()
-        handler.removeCallbacks(finishIpadWaitingCheck)
         if (MirrorBluetooth.owner === this) {
             MirrorBluetooth.owner = null
             pointer.disconnectPeers { true }
@@ -1066,17 +1145,8 @@ internal class MirrorControls(
         inputPaused = false
         pointer.clearTarget()
         pointer.disconnectPeers { !acceptsInputConnection(it) }
-        if (airPlay) {
-            startIpadWaitingCheck()
-            registerIpadInput()
-        }
+        if (airPlay) registerIpadInput()
         updateIpadPairingPanels()
-    }
-
-    private fun startIpadWaitingCheck() {
-        handler.removeCallbacks(finishIpadWaitingCheck)
-        ipadWaitingCheckExpired = false
-        handler.postDelayed(finishIpadWaitingCheck, IPAD_WAITING_CHECK_MS)
     }
 
     private fun registerIpadInput() {
@@ -1094,16 +1164,15 @@ internal class MirrorControls(
                 invalidateFrame()
                 keyboard.close()
                 pointer.stop()
-                reconnectAttempts = 0
-                nextReconnectMs = 0
+                ipadRecovery.reset()
+                ipadKeyboardPendingUntil = 0L
                 refreshingIpadAdvertising = false
-                val unavailable = "iPad 입력을 사용하려면 AURA에서 Bluetooth를 켜세요."
+                val unavailable = "iPhone·iPad를 조작하려면 AURA에서 Bluetooth를 켜세요."
                 ipadSetupError = unavailable
                 showStatus(unavailable)
             }
             BluetoothAdapter.STATE_ON -> {
                 ipadSetupError = null
-                if (!ipadSourceActive) startIpadWaitingCheck()
                 registerIpadInput()
                 updateIpadPairingPanels()
             }
@@ -1111,7 +1180,6 @@ internal class MirrorControls(
     }
 
     fun beginIpadSource(id: String?, name: String?) {
-        handler.removeCallbacks(finishIpadWaitingCheck)
         ipadSourceActive = true
         beginSource(id?.let { "ios:$it" }, name)
     }
@@ -1125,6 +1193,8 @@ internal class MirrorControls(
         senderName = name
         reconnectAttempts = 0
         nextReconnectMs = 0
+        ipadRecovery.reset()
+        ipadKeyboardPendingUntil = 0L
         updateAndroidDevicePickers()
         updateIpadPairingPanels()
         scheduleRecovery()
@@ -1132,7 +1202,7 @@ internal class MirrorControls(
 
     fun frameReady() {
         scheduleRecovery()
-        showRemoteKeyboard()
+        if (airPlay) showIpadAutoKeyboard() else showRemoteKeyboard()
     }
 
     private fun scheduleRecovery() {
@@ -1141,48 +1211,69 @@ internal class MirrorControls(
     }
 
     internal fun acceptsInputConnection(device: BluetoothDevice): Boolean =
-        !inputPaused && !boundToOtherPlatform(device.address)
+        !inputPaused && acceptsInputTarget(device.address)
 
     private fun disconnectInput() {
         inputPaused = true
         handler.removeCallbacks(recover)
+        ipadRecovery.reset()
+        ipadKeyboardPendingUntil = 0L
         pointer.clearTarget()
         pointer.disconnectPeers { true }
     }
 
-    private fun savedIpadAddresses(): Set<String> = preferences.all.mapNotNull { (key, value) ->
-        (value as? String)?.takeIf { isIpadBinding(key) && !boundToOtherPlatform(it) }
-    }.toSet()
+    private fun isWaitingIpadDevice(device: BluetoothDevice): Boolean {
+        val address = device.address
+        return !boundToOtherPlatform(address) && (ipadBondSnapshot?.let { address !in it } == true ||
+            preferences.all.any { (key, value) ->
+                value == address && (isIpadBinding(key) || key.startsWith("ipad-bond:ios:"))
+            })
+    }
 
     private fun boundToOtherPlatform(address: String): Boolean =
         inputBoundToOtherPlatform(preferences.all, address, airPlay)
 
+    private fun acceptsInputTarget(address: String): Boolean = !boundToOtherPlatform(address) &&
+        (!airPlay || sourceKey?.let { !inputBoundToAnotherIpad(preferences.all, address, it) } != false)
+
     @SuppressLint("MissingPermission")
     private fun matchingInputDevice(devices: List<BluetoothDevice>): BluetoothDevice? {
         val saved = sourceKey?.let { preferences.getString("device:$it", null) }
+        val paired = pointer.pairedDevices()
+        val savedBond = if (airPlay) sourceKey?.let { preferences.getString("ipad-bond:$it", null) } else null
+        val candidates = devices.filter { acceptsInputTarget(it.address) }
+        val trustedBond = savedBond?.takeIf(::acceptsInputTarget)
+        if (trustedBond != null) {
+            candidates.firstOrNull { it.address == saved }?.let { return it }
+            candidates.firstOrNull { it.address == trustedBond }?.let { return it }
+            if (paired.any { it.address == trustedBond }) return null
+        }
         return matchingMirrorInput(
-            devices.filterNot { boundToOtherPlatform(it.address) },
-            saved?.takeUnless(::boundToOtherPlatform),
+            candidates,
+            saved?.takeIf(::acceptsInputTarget),
             senderName,
-            pointer.pairedDevices().any { it.address == saved },
+            paired.any { it.address == saved },
             BluetoothDevice::getAddress,
             BluetoothDevice::getName,
         )
     }
 
     @SuppressLint("MissingPermission")
+    private fun matchingIpadBond(devices: List<BluetoothDevice>): BluetoothDevice? = matchingIpadBond(
+        devices.filter { acceptsInputTarget(it.address) },
+        sourceKey?.let { preferences.getString("ipad-bond:$it", null) },
+        sourceKey?.let { preferences.getString("device:$it", null) },
+        senderName,
+        BluetoothDevice::getAddress,
+        BluetoothDevice::getName,
+    )
+
+    @SuppressLint("MissingPermission")
     private fun findIpadHidAlias(connected: List<BluetoothDevice>): IpadHidAlias? {
         val source = sourceKey ?: return null
-        val name = senderName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val bond = pointer.pairedDevices().singleOrNull {
-            !boundToOtherPlatform(it.address) && it.name?.trim()?.equals(name, ignoreCase = true) == true
-        } ?: return null
+        val bond = matchingIpadBond(pointer.pairedDevices()) ?: return null
         val endpoint = uniqueUnnamedHidAlias(
-            connected.filterNot { device -> boundToOtherPlatform(device.address) ||
-                preferences.all.any { (key, value) ->
-                    key != "device:ios" && key != "device:$source" && isIpadBinding(key) && value == device.address
-                }
-            },
+            connected.filter { acceptsInputTarget(it.address) },
             BluetoothDevice::getAddress,
             BluetoothDevice::getName,
         ) ?: return null
@@ -1192,27 +1283,53 @@ internal class MirrorControls(
         return IpadHidAlias(endpoint, bond, confirmed)
     }
 
+    @SuppressLint("MissingPermission")
     private fun recoverIpadInput() {
-        if (!ipadSourceActive || !videoReady() || pointer.mode != ipadProfile) return
-        val devices = pointer.connectedDevices()
-        val connected = matchingInputDevice(devices)
-        if (connected != null) {
-            if (connected.address != pointer.keyboardTargetAddress) selectTarget(connected)
+        if (!ipadSourceActive || pointer.mode != ipadProfile) return
+        val linked = pointer.linkedBleDevices()
+        val source = sourceKey
+        val paired = pointer.pairedDevices()
+        val endpoint = source?.let { preferences.getString("device:$it", null) }
+        val rememberedEndpoint = paired.firstOrNull { it.address == endpoint && acceptsInputTarget(it.address) }
+        val alias = findIpadHidAlias(linked)?.takeIf { it.confirmed }
+        val device = matchingInputDevice(linked) ?: alias?.endpoint
+            ?: rememberedEndpoint?.takeIf(pointer::hasEstablishedLeLink)
+        val ready = device != null && pointer.hasBleKeyboardAndPointer(device)
+        val now = SystemClock.uptimeMillis()
+        if (device != null) {
+            if (device.bondState != BluetoothDevice.BOND_BONDED) return
+            if (videoReady() && device.address != pointer.keyboardTargetAddress &&
+                (pointer.hasBleKeyboard(device) || pointer.hasBlePointer(device))) {
+                selectTarget(device, alias?.bond?.takeIf { device == alias.endpoint })
+            }
+            when (ipadRecovery.linked(device.address, ready, now, hostConnected = device in linked)) {
+                IpadInputRecovery.Action.REOPEN_LINK -> {
+                    Log.i("AuraMirrorProbe", "Apple HID recovery releasing incomplete link and waiting for host")
+                    pointer.disconnectPeers { it == device }
+                    pointer.refreshBleAdvertising(restart = true)
+                }
+                IpadInputRecovery.Action.REFRESH_SERVICES -> pointer.requestBleServiceChange(device)
+                null -> Unit
+            }
+            ipadRecovery.nextCheck?.let { handler.postAtTime(recover, it) }
             return
         }
-        val alias = findIpadHidAlias(devices)
-        if (alias?.confirmed == true) {
-            if (alias.endpoint.address != pointer.keyboardTargetAddress) selectTarget(alias.endpoint, alias.bond)
-            return
+        if (source == null) return
+        val bond = preferences.getString("ipad-bond:$source", null)
+        val rememberedBond = paired.any { it.address == bond && acceptsInputTarget(it.address) }
+        if (rememberedEndpoint == null && !rememberedBond) return
+        val search = ipadRecovery.unlinked(now)
+        if (search != null) {
+            // A named system bond may use an address other than the verified HID endpoint.
+            rememberedEndpoint?.let { pointer.reconnect(it, leOnly = true) }
+            pointer.refreshBleAdvertising(restart = search == IpadInputRecovery.Search.RESTART_ADVERTISING)
         }
-        if (alias == null && reconnectAttempts == 0) {
-            reconnectAttempts++
-            pointer.refreshBleAdvertising()
-        }
+        ipadRecovery.nextCheck?.let { handler.postAtTime(recover, it) }
     }
 
     @SuppressLint("MissingPermission")
     private fun recoverInput() {
+        handler.removeCallbacks(recover)
         if (MirrorBluetooth.owner !== this || inputPaused) return
         if (airPlay) {
             recoverIpadInput()
@@ -1267,7 +1384,11 @@ internal class MirrorControls(
         sourceKey?.let { source ->
             preferences.edit().putString("device:$source", device.address)
                 .putString("profile:$source", pointer.mode?.name).apply {
+                    if (airPlay) putString("ipad-name:$source", senderName ?: device.name)
                     if (bond != null) putString("ipad-bond:$source", bond.address)
+                    else if (airPlay && preferences.getString("device:$source", null) != device.address) {
+                        remove("ipad-bond:$source")
+                    }
                 }.apply()
         }
         targetLabel = label
@@ -1289,16 +1410,20 @@ internal class MirrorControls(
         }
     }
 
-    fun updateIpadKeyboardFocus(focused: Boolean, appearedAfterTap: Boolean) {
+    fun updateIpadKeyboardFocus(focused: Boolean) {
         if (!airPlay) return
-        val hadFocus = ipadKeyboardHint
-        ipadKeyboardHint = focused
+        ipadKeyboardPendingUntil = if (focused && !keyboard.isOpen) SystemClock.uptimeMillis() + 5_000 else 0
         if (!focused) {
             if (ipadOpenedKeyboard) keyboard.close()
             ipadOpenedKeyboard = false
-        } else if (!hadFocus && appearedAfterTap && ipadAutoKeyboardEnabled && !keyboard.isOpen &&
-            videoReady() && pointer.canType && activity.hasWindowFocus() && !settingsOpen
-        ) {
+        } else showIpadAutoKeyboard()
+    }
+
+    private fun showIpadAutoKeyboard() {
+        if (ipadKeyboardPendingUntil <= SystemClock.uptimeMillis() || !ipadAutoKeyboardEnabled ||
+            inputPaused || !videoReady() || !pointer.canType || !activity.hasWindowFocus() || settingsOpen) return
+        ipadKeyboardPendingUntil = 0
+        if (!keyboard.isOpen) {
             keyboard.open()
             ipadOpenedKeyboard = keyboard.isOpen
         }
@@ -1334,8 +1459,12 @@ internal class MirrorControls(
         val selected = targetLabel
         status.text = if (selected == null) message else buildString {
             append(selected)
-            append(if (pointer.canType) " · 키보드 연결됨" else " · 키보드 대기 중")
-            if (airPlay) append(if (pointer.canPoint) " · 포인터 연결됨" else " · 포인터 대기 중")
+            if (airPlay) {
+                append('\n')
+                append(ipadInputStatus(pointer.canType, pointer.canPoint))
+            } else {
+                append(if (pointer.canType) " · 키보드 연결됨" else " · 키보드 대기 중")
+            }
             if (message.contains("실패") || message.contains("검증 페이지")) append("\n$message")
             if (message.startsWith("입력 배열을")) append("\n$message")
         }
@@ -1351,10 +1480,13 @@ internal class MirrorControls(
                     setSettingsVisible(false)
                     if (!keyboard.isOpen) keyboard.open()
                 }
-                showRemoteKeyboard()
+                if (airPlay) showIpadAutoKeyboard() else showRemoteKeyboard()
             }
         }
-        else if (sourceKey != null || ipadSourceActive) {
+        if (airPlay && ipadSourceActive && (message.startsWith("저전력") ||
+            message == "Bluetooth 기기 정보가 갱신됐습니다." || message.startsWith("입력 대상이 연결"))) {
+            scheduleRecovery()
+        } else if (!airPlay && !pointer.canType && sourceKey != null) {
             val disconnected = message.contains("전송 대상이 끊겼습니다") || message.contains("전송 대상이 연결 해제됐습니다")
             if (disconnected) {
                 reconnectAttempts = 0
@@ -1370,6 +1502,16 @@ internal class MirrorControls(
         beginSheet(if (airPlay) inputSetupTitle else "입력 기기", nested = true)
         populateInputSetup(sheetContent)
         if (airPlay && !pointer.hasTarget) return
+        if (airPlay && pointer.canType && pointer.canPoint) {
+            setting("입력이 안 될 때 · 입력 정보 다시 보내기") {
+                val message = if (pointer.refreshSelectedBleInput()) {
+                    "입력 정보 갱신을 요청했습니다. 클릭과 키 입력을 다시 확인하세요."
+                } else {
+                    "입력 정보 갱신을 요청하지 못했습니다."
+                }
+                Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+            }
+        }
         setting("입력 연결 종료") {
             invalidateFrame()
             keyboard.close()
@@ -1451,8 +1593,6 @@ internal class MirrorControls(
     }
 
     private companion object {
-        const val START_IPAD_PAIRING = "AURA 연결 시작"
         const val INPUT_PERMISSION = 120
-        const val IPAD_WAITING_CHECK_MS = 5_000L
     }
 }

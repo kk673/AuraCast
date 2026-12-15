@@ -91,7 +91,9 @@ internal class AbsolutePointerGesture(private val pointer: BluetoothPointer) {
             else -> return
         }
         val neutral = PointerReports.position(current.mode, false, point)
-        if (!pointer.send(PointerReports.position(current.mode, true, point), neutral)) {
+        val pressed = if (current.mode.relative) PointerReports.relativeMove(true, current.sentPoint, point)
+            else PointerReports.position(current.mode, true, point)
+        if (!pointer.send(pressed, neutral)) {
             cancel()
             return
         }

@@ -40,6 +40,7 @@ internal object PointerReports {
     const val POINTER_REPORT_ID = 2
     const val TOUCH_CAPABILITY_REPORT_ID = 3
     const val LE_ABSOLUTE_MOUSE_REPORT_ID = 4
+    const val ABSOLUTE_MOUSE_REPORT_SIZE = 6
     const val TOUCH_REPORT_SIZE = 9
     private const val MAX_AXIS = 32767
 
@@ -120,6 +121,10 @@ internal object PointerReports {
 
     fun relative(down: Boolean, x: Int, y: Int, wheel: Int = SILENT): ByteArray = bytes(
         if (down) 1 else 0, limit(x), limit(y), limit(wheel),
+    )
+
+    fun relativeMove(down: Boolean, previous: ProbePoint, next: ProbePoint): ByteArray = relative(
+        down, ((next.x - previous.x) * 1024).roundToInt(), ((next.y - previous.y) * 1024).roundToInt(),
     )
 
     fun absolute(down: Boolean, x: Float, y: Float, wheel: Int = SILENT): ByteArray {

@@ -12,8 +12,8 @@ android {
         applicationId = "com.auradevices.mirror"
         minSdk = 34
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.3.0"
+        versionCode = 17
+        versionName = "0.3.1"
     }
 
     compileOptions {

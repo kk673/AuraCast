@@ -1,8 +1,10 @@
 package com.auradevices.mirror
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic as Characteristic
 import android.bluetooth.BluetoothGattDescriptor as Descriptor
 import android.bluetooth.BluetoothGattServer
@@ -24,6 +26,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import com.auradevices.wire.MirrorLog
 import java.util.UUID
@@ -77,12 +80,18 @@ internal class BleKeyboardPeripheral(
     }
 
     private val manager = context.getSystemService(BluetoothManager::class.java)
-    private val savedSubscriptions = context.getSharedPreferences("hid-subscriptions-v1", Context.MODE_PRIVATE)
+    private val savedSubscriptions = context.getSharedPreferences(SUBSCRIPTIONS, Context.MODE_PRIVATE)
+    private val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    private val radioGeneration = savedSubscriptions.getInt(RADIO_GENERATION, 0)
     private val advertiser = manager.adapter?.bluetoothLeAdvertiser
     private val main = Handler(Looper.getMainLooper())
     private val peers = mutableMapOf<BluetoothDevice, Peer>()
     private val connecting = mutableSetOf<BluetoothDevice>()
+    private val leReconnects = mutableMapOf<BluetoothDevice, BluetoothGatt>()
+    private val establishedLeLinks = mutableSetOf<BluetoothDevice>()
     private val disconnecting = mutableSetOf<BluetoothDevice>()
+    private val authenticationFailed = mutableSetOf<BluetoothDevice>()
+    private val notificationFences = mutableMapOf<BluetoothDevice, Long>()
     private data class Notification(
         val device: BluetoothDevice,
         val peer: Peer,
@@ -92,11 +101,20 @@ internal class BleKeyboardPeripheral(
     )
     private val notifications = ArrayDeque<Notification>()
     private var inFlight: Notification? = null
-    private val notificationTimeout = Runnable { fail("Bluetooth 입력 전송 응답이 없어 등록을 종료했습니다.") }
+    private val notificationTimeout = Runnable {
+        val timedOut = inFlight ?: return@Runnable
+        notificationFailure("timeout", -1)
+        disconnect(timedOut.device)
+    }
     private var server: BluetoothGattServer? = null
     private var advertisingSet: AdvertisingSet? = null
     private var advertisingEnabled = false
+    private var refreshingAdvertising = false
+    private var disablingRefreshedAdvertising = false
+    private var enablingRefreshedAdvertising = false
+    private val advertisingRefreshTimeout = Runnable { finishAdvertisingRefresh(false) }
     private var subscriptionLayout: String? = null
+    private var serviceChangePending = false
     private var bondReceiverRegistered = false
     private var closed = false
 
@@ -154,6 +172,13 @@ internal class BleKeyboardPeripheral(
     private val bondReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (closed) return
+            if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
+                    fail("AURA의 Bluetooth를 켜고 다시 시도하세요.")
+                }
+                return
+            }
             val device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
             if (intent.action == BluetoothDevice.ACTION_NAME_CHANGED) {
                 if (device in peers || device.bondState == BluetoothDevice.BOND_BONDED) {
@@ -166,15 +191,15 @@ internal class BleKeyboardPeripheral(
             if (bondState != intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)) return
             when (bondState) {
                 BluetoothDevice.BOND_NONE -> {
-                    clearSavedSubscriptions(device)
-                    if (device in peers) peers[device] = Peer(pointerReport = ByteArray(pointerReportSize))
-                    onPeerChanged(device, false)
+                    forgetSubscriptions(context, setOf(device.address))
+                    if (device in peers || device in connecting || device in leReconnects) disconnect(device)
                 }
                 BluetoothDevice.BOND_BONDED -> {
+                    authenticationFailed.remove(device)
                     val peer = peers[device]
                     if (peer != null) {
                         saveSubscriptions(device, peer)
-                        onPeerChanged(device, peer.ready())
+                        onPeerChanged(device, ready(device, peer))
                     } else status("Bluetooth 기기 정보가 갱신됐습니다.")
                 }
             }
@@ -196,15 +221,32 @@ internal class BleKeyboardPeripheral(
         }
 
         override fun onAdvertisingEnabled(set: AdvertisingSet?, enabled: Boolean, result: Int) {
-            if (!closed && set === advertisingSet && result == ADVERTISE_SUCCESS) advertisingEnabled = enabled
+            if (closed || set == null || set !== advertisingSet) return
+            if (result == ADVERTISE_SUCCESS) advertisingEnabled = enabled
+            if (disablingRefreshedAdvertising) {
+                disablingRefreshedAdvertising = false
+                if (!enabled && result == ADVERTISE_SUCCESS) set.setAdvertisingData(advertisingData().first)
+                else finishAdvertisingRefresh(false)
+            } else if (enablingRefreshedAdvertising) {
+                if (enabled && result == ADVERTISE_SUCCESS) Log.i(TAG, "BLE HID advertising restarted")
+                finishAdvertisingRefresh(enabled && result == ADVERTISE_SUCCESS)
+            }
         }
 
         override fun onAdvertisingDataSet(set: AdvertisingSet?, result: Int) {
-            if (closed || set !== advertisingSet) return
-            if (result == ADVERTISE_SUCCESS) {
-                Log.i(TAG, "BLE HID advertising data refreshed on existing set")
-                status("저전력 키보드 검색이 시작됐습니다. 원본 기기의 Bluetooth 설정에서 AURA를 선택하세요.")
-            } else status("저전력 키보드 검색을 갱신할 수 없습니다. ($result)")
+            if (closed || set == null || set !== advertisingSet || !refreshingAdvertising) return
+            if (result == ADVERTISE_SUCCESS) set.setScanResponseData(advertisingData().second)
+            else finishAdvertisingRefresh(false)
+        }
+
+        override fun onScanResponseDataSet(set: AdvertisingSet?, result: Int) {
+            if (closed || set == null || set !== advertisingSet || !refreshingAdvertising) return
+            if (result != ADVERTISE_SUCCESS || advertisingEnabled) {
+                finishAdvertisingRefresh(result == ADVERTISE_SUCCESS)
+            } else {
+                enablingRefreshedAdvertising = true
+                set.enableAdvertising(true, 0, 0)
+            }
         }
     }
 
@@ -213,7 +255,10 @@ internal class BleKeyboardPeripheral(
             main.post {
                 if (closed) return@post
                 MirrorLog.detail(TAG) { "BLE service ${service.uuid} registration $result" }
-                if (result != BluetoothGatt.GATT_SUCCESS) {
+                if (service.uuid == SERVICE_CHANGE_PROBE) {
+                    serviceChangePending = false
+                    Log.i(TAG, "BLE HID service update registration result=$result")
+                } else if (result != BluetoothGatt.GATT_SUCCESS) {
                     fail("이 AURA에서 저전력 키보드 서비스를 등록할 수 없습니다. ($result)")
                 } else if (service.uuid == DEVICE_INFO) {
                     if (server?.addService(hid) != true) fail("저전력 키보드 서비스 등록 요청이 거절됐습니다.")
@@ -222,7 +267,10 @@ internal class BleKeyboardPeripheral(
                     subscriptionLayout = (listOf(hid.instanceId, reportMap.contentHashCode()) +
                         attributes.map { it.instanceId }).joinToString("/")
                     Log.i(TAG, "BLE HID registered input handles keyboard=${inputReport.instanceId} absolute=${absoluteMouse?.instanceId}")
-                    peers.forEach(::restoreSubscriptions)
+                    peers.forEach { (device, peer) ->
+                        restoreSubscriptions(device, peer)
+                        onPeerChanged(device, ready(device, peer))
+                    }
                     if (battery == null) advertise()
                     else if (server?.addService(battery) != true) fail("Bluetooth 배터리 서비스 등록 요청이 거절됐습니다.")
                 } else if (service.uuid == BATTERY_SERVICE) {
@@ -236,20 +284,29 @@ internal class BleKeyboardPeripheral(
                 if (closed) return@post
                 connecting.remove(device)
                 if (result == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
-                    if (!acceptsConnection(device)) {
+                    if (device in disconnecting || !acceptsConnection(device)) {
                         disconnect(device)
                         return@post
                     }
                     if (device in peers) return@post
-                    if (device.bondState == BluetoothDevice.BOND_NONE) clearSavedSubscriptions(device)
+                    authenticationFailed.remove(device)
+                    if (device.bondState == BluetoothDevice.BOND_NONE) forgetSubscriptions(context, setOf(device.address))
                     val peer = Peer(pointerReport = ByteArray(pointerReportSize))
                     peers[device] = peer
                     Log.i(TAG, "BLE HID host connected")
                     restoreSubscriptions(device, peer)
+                    onPeerChanged(device, ready(device, peer))
                 } else {
+                    if (result == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION ||
+                        result == BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION) {
+                        authenticationFailed.add(device)
+                        Log.w(TAG, "BLE HID authentication failed ($result); awaiting host reconnect")
+                    }
                     disconnecting.remove(device)
                     if (peers.remove(device) != null) {
-                        if (!advertisingEnabled) advertisingSet?.enableAdvertising(true, 0, 0)
+                        closeLeReconnect(device)
+                        clearNotifications(device)
+                        if (!advertisingEnabled && !refreshingAdvertising) advertisingSet?.enableAdvertising(true, 0, 0)
                         onPeerChanged(device, false)
                     }
                 }
@@ -259,6 +316,10 @@ internal class BleKeyboardPeripheral(
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
             main.post {
                 if (closed) return@post
+                if (notificationFences.remove(device) != null) {
+                    peers[device]?.let { onPeerChanged(device, ready(device, it)) }
+                    return@post
+                }
                 val sent = inFlight?.takeIf { it.device == device } ?: return@post
                 inFlight = null
                 main.removeCallbacks(notificationTimeout)
@@ -285,7 +346,9 @@ internal class BleKeyboardPeripheral(
                         byteArrayOf(0x11, 0x01, countryCode, 0x02)
                     }
                     MAP -> reportMap.also {
-                        if (offset == 0) Log.i(TAG, "BLE HID report map read (${it.size} bytes)")
+                        if (offset == 0) {
+                            Log.i(TAG, "BLE HID report map read (${it.size} bytes)")
+                        }
                     }
                     PROTOCOL -> byteArrayOf(if (peer.reportMode) 1 else 0)
                     REPORT -> when {
@@ -304,6 +367,7 @@ internal class BleKeyboardPeripheral(
                     BATTERY_LEVEL -> batteryLevel()?.also {
                         MirrorLog.detail(TAG) { "BLE HID battery level read for peer ${System.identityHashCode(peer)}" }
                     }
+                    SERVICE_CHANGE_MARKER -> byteArrayOf(1)
                     // 0xFFFF is reserved by Bluetooth SIG for internal and interoperability tests.
                     PNP -> byteArrayOf(1, -1, -1, 1, 0, 1, 0)
                     else -> null
@@ -398,7 +462,10 @@ internal class BleKeyboardPeripheral(
         }
         context.registerReceiver(
             bondReceiver,
-            IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED).apply { addAction(BluetoothDevice.ACTION_NAME_CHANGED) },
+            IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED).apply {
+                addAction(BluetoothDevice.ACTION_NAME_CHANGED)
+                addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            },
             Context.RECEIVER_EXPORTED,
         )
         bondReceiverRegistered = true
@@ -408,20 +475,90 @@ internal class BleKeyboardPeripheral(
 
     fun connectedDevices() = peers.filter { (device, peer) -> ready(device, peer) }.keys.toList()
 
-    fun reconnect(device: BluetoothDevice) {
-        if (!closed && device !in peers && acceptsConnection(device) &&
-            server?.connect(device, true) == true) connecting.add(device)
+    fun linkedDevices() = peers.keys.filter { it !in disconnecting && acceptsConnection(it) }
+
+    fun reconnect(device: BluetoothDevice, leOnly: Boolean) {
+        if (!closed && device !in peers && device !in connecting && device !in disconnecting &&
+            device !in authenticationFailed && device !in leReconnects && acceptsConnection(device) &&
+            (if (leOnly) beginLeReconnect(device) else server?.connect(device, true) == true)) {
+            connecting.add(device)
+            Log.i(TAG, "BLE HID bonded reconnect requested")
+        }
+    }
+
+    private fun beginLeReconnect(device: BluetoothDevice): Boolean {
+        // Only bring up the LE link here. iOS discovers and subscribes to HID on the existing server.
+        val callback = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(gatt: BluetoothGatt, result: Int, state: Int) {
+                main.post {
+                    if (leReconnects[device] !== gatt) return@post
+                    if (result == BluetoothGatt.GATT_SUCCESS && state == BluetoothProfile.STATE_CONNECTED) {
+                        if (establishedLeLinks.add(device)) {
+                            Log.i(TAG, "BLE HID reconnect established LE link")
+                            if (device !in peers) onPeerChanged(device, false)
+                        }
+                        return@post
+                    }
+                    if (result == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION ||
+                        result == BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION) {
+                        authenticationFailed.add(device)
+                        Log.w(TAG, "BLE HID authentication failed ($result); awaiting host reconnect")
+                    }
+                    connecting.remove(device)
+                    closeLeReconnect(device)
+                    Log.i(TAG, "BLE HID reconnect LE link ended ($result)")
+                }
+            }
+        }
+        val gatt = device.connectGatt(context, true, callback, BluetoothDevice.TRANSPORT_LE) ?: return false
+        leReconnects[device] = gatt
+        return true
+    }
+
+    private fun closeLeReconnect(device: BluetoothDevice) {
+        establishedLeLinks.remove(device)
+        leReconnects.remove(device)?.let {
+            it.disconnect()
+            it.close()
+        }
+    }
+
+    fun hasEstablishedLeLink(device: BluetoothDevice): Boolean = device in establishedLeLinks
+
+    fun requestServiceChange(device: BluetoothDevice): Boolean {
+        val peer = peers[device]
+        if (serviceChangePending || advertisingSet == null || device in disconnecting || !acceptsConnection(device) ||
+            device.bondState != BluetoothDevice.BOND_BONDED || device in authenticationFailed ||
+            (peer == null && !hasEstablishedLeLink(device))) return false
+        val gatt = server ?: return false
+        // Let Android signal the database change without replacing the HID attributes.
+        gatt.getService(SERVICE_CHANGE_PROBE)?.let {
+            val removed = gatt.removeService(it)
+            Log.i(TAG, "BLE HID service update removal requested=$removed, hostConnected=${peer != null}")
+            return removed
+        }
+        val probe = service(SERVICE_CHANGE_PROBE).apply {
+            addCharacteristic(Characteristic(SERVICE_CHANGE_MARKER, Characteristic.PROPERTY_READ, secureRead))
+        }
+        val requested = gatt.addService(probe)
+        serviceChangePending = requested
+        Log.i(TAG, "BLE HID service update requested=$requested, hostConnected=${peer != null}")
+        return requested
     }
 
     fun disconnectPeers(shouldDisconnect: (BluetoothDevice) -> Boolean) {
-        (peers.keys + connecting).filter(shouldDisconnect).forEach(::disconnect)
+        (peers.keys + connecting + leReconnects.keys).filter(shouldDisconnect).forEach(::disconnect)
     }
 
     private fun disconnect(device: BluetoothDevice) {
-        if (device in peers && !disconnecting.add(device)) return
+        val linked = device in peers
         connecting.remove(device)
+        closeLeReconnect(device)
+        if (linked && !disconnecting.add(device)) return
         server?.cancelConnection(device)
         clearNotifications(device)
+        if (linked) onPeerChanged(device, false)
+        if (!advertisingEnabled && !refreshingAdvertising) advertisingSet?.enableAdvertising(true, 0, 0)
         Log.i(TAG, "BLE HID host disconnect requested")
     }
 
@@ -432,27 +569,55 @@ internal class BleKeyboardPeripheral(
             failed.add(it)
             inFlight = null
             main.removeCallbacks(notificationTimeout)
+            val expires = SystemClock.uptimeMillis() + NOTIFICATION_DRAIN_MS
+            notificationFences[device] = expires
+            main.postAtTime({
+                if (notificationFences[device] == expires) {
+                    notificationFences.remove(device)
+                    peers[device]?.let { onPeerChanged(device, ready(device, it)) }
+                }
+            }, expires)
         }
         failed.forEach { request -> request.completed?.let { main.post { it(false) } } }
         drainNotifications()
     }
 
-    fun refreshAdvertising(): Boolean {
+    fun refreshAdvertising(restart: Boolean = false): Boolean {
         if (closed) return false
         val set = advertisingSet ?: return false
-        val (data, scan) = advertisingData()
-        set.setAdvertisingData(data)
-        set.setScanResponseData(scan)
-        if (!advertisingEnabled) set.enableAdvertising(true, 0, 0)
+        if (refreshingAdvertising) return true
+        refreshingAdvertising = true
+        main.postDelayed(advertisingRefreshTimeout, 4_000)
+        if (restart && advertisingEnabled && peers.isEmpty()) {
+            disablingRefreshedAdvertising = true
+            set.enableAdvertising(false, 0, 0)
+        } else {
+            set.setAdvertisingData(advertisingData().first)
+        }
         return true
     }
 
+    private fun finishAdvertisingRefresh(success: Boolean) {
+        if (!refreshingAdvertising) return
+        refreshingAdvertising = false
+        disablingRefreshedAdvertising = false
+        enablingRefreshedAdvertising = false
+        main.removeCallbacks(advertisingRefreshTimeout)
+        if (success) {
+            Log.i(TAG, "BLE HID advertising data refreshed on existing set")
+            status("저전력 키보드 검색이 시작됐습니다. 원본 기기의 Bluetooth 설정에서 AURA를 선택하세요.")
+        } else {
+            if (!advertisingEnabled) advertisingSet?.enableAdvertising(true, 0, 0)
+            status("Bluetooth 검색을 갱신할 수 없습니다. 잠시 후 다시 시도하세요.")
+        }
+    }
+
     fun canType(device: BluetoothDevice) =
-        device !in disconnecting && device.bondState == BluetoothDevice.BOND_BONDED &&
+        device !in disconnecting && device !in notificationFences && device.bondState == BluetoothDevice.BOND_BONDED &&
             peers[device]?.keyboardReady() == true
 
     fun canPoint(device: BluetoothDevice, absolute: Boolean) =
-        device !in disconnecting && device.bondState == BluetoothDevice.BOND_BONDED &&
+        device !in disconnecting && device !in notificationFences && device.bondState == BluetoothDevice.BOND_BONDED &&
             peers[device]?.pointerReady(absolute) == true
 
     fun sendKey(device: BluetoothDevice, report: ByteArray, completed: ((Boolean) -> Unit)?): Boolean {
@@ -515,6 +680,7 @@ internal class BleKeyboardPeripheral(
         val gatt = server ?: return false
         if (device in disconnecting || peers[device] !== peer || peer.suspended || device.bondState != BluetoothDevice.BOND_BONDED ||
             !peer.subscribedTo(subscriptionFor(channel))) return false
+        if (device in notificationFences) return false
         val result = gatt.notifyCharacteristicChanged(device, channel, false, report)
         if (result != BluetoothStatusCodes.SUCCESS) {
             notificationFailure("submission", result)
@@ -549,8 +715,13 @@ internal class BleKeyboardPeripheral(
     }
 
     fun close() {
+        if (closed) return
         closed = true
+        if (manager.adapter?.state != BluetoothAdapter.STATE_ON) {
+            savedSubscriptions.edit().putInt(RADIO_GENERATION, radioGeneration + 1).apply()
+        }
         main.removeCallbacks(notificationTimeout)
+        main.removeCallbacks(advertisingRefreshTimeout)
         val failed = listOfNotNull(inFlight) + notifications
         inFlight = null
         notifications.clear()
@@ -567,7 +738,10 @@ internal class BleKeyboardPeripheral(
         server = null
         peers.clear()
         connecting.clear()
+        leReconnects.keys.toList().forEach(::closeLeReconnect)
         disconnecting.clear()
+        authenticationFailed.clear()
+        notificationFences.clear()
     }
 
     private fun batteryLevel(): ByteArray? {
@@ -657,41 +831,34 @@ internal class BleKeyboardPeripheral(
     }
 
     private fun ready(device: BluetoothDevice, peer: Peer) =
-        device !in disconnecting && acceptsConnection(device) &&
+        device !in disconnecting && device !in notificationFences && acceptsConnection(device) &&
             device.bondState == BluetoothDevice.BOND_BONDED && peer.ready()
 
     private fun restoreSubscriptions(device: BluetoothDevice, peer: Peer) {
         val layout = subscriptionLayout ?: return
         if (device.bondState != BluetoothDevice.BOND_BONDED) return
         val key = subscriptionKey(device)
-        if (savedSubscriptions.getString("$key/layout", null) != layout) {
+        if (savedSubscriptions.getString("$key/layout", null) != layout ||
+            savedSubscriptions.getInt("$key/boot", bootCount) != bootCount ||
+            savedSubscriptions.getInt("$key/radio", 0) != radioGeneration) {
             if (savedSubscriptions.contains(key)) Log.i(TAG, "BLE HID awaiting fresh subscriptions after GATT registration changed")
             return
         }
         peer.subscriptions = savedSubscriptions.getInt(key, 0)
         if (peer.ready()) {
+            saveSubscriptions(device, peer)
             Log.i(TAG, "BLE HID subscriptions restored for unchanged GATT registration")
-            onPeerChanged(device, true)
         }
     }
 
     private fun saveSubscriptions(device: BluetoothDevice, peer: Peer) {
         val layout = subscriptionLayout ?: return
         val key = subscriptionKey(device)
-        savedSubscriptions.edit().putString("$key/layout", layout).putInt(key, peer.subscriptions).apply()
+        savedSubscriptions.edit().putString("$key/layout", layout).putInt(key, peer.subscriptions)
+            .putInt("$key/boot", bootCount).putInt("$key/radio", radioGeneration).apply()
     }
 
-    private fun clearSavedSubscriptions(device: BluetoothDevice) {
-        val editor = savedSubscriptions.edit()
-        for (profile in PointerMode.entries) {
-            if (!profile.lowEnergy) continue
-            val key = subscriptionKey(device, profile)
-            editor.remove(key).remove("$key/layout")
-        }
-        editor.apply()
-    }
-
-    private fun subscriptionKey(device: BluetoothDevice, profile: PointerMode = mode) = "${profile.name}/${device.address}"
+    private fun subscriptionKey(device: BluetoothDevice) = "${mode.name}/${device.address}"
 
     private fun reply(device: BluetoothDevice, requestId: Int, offset: Int, value: ByteArray?) {
         val result = when {
@@ -710,7 +877,24 @@ internal class BleKeyboardPeripheral(
 
     private fun service(id: UUID) = BluetoothGattService(id, BluetoothGattService.SERVICE_TYPE_PRIMARY)
 
-    private companion object {
+    companion object {
+        private const val SUBSCRIPTIONS = "hid-subscriptions-v1"
+        private const val RADIO_GENERATION = "radio-generation"
+        private const val NOTIFICATION_DRAIN_MS = 750L
+        private val SERVICE_CHANGE_PROBE = UUID.fromString("56ddfe86-3766-465c-94dc-4ab526983731")
+        private val SERVICE_CHANGE_MARKER = UUID.fromString("a96f78e3-8121-4919-8d95-1d751cf567b5")
+
+        fun forgetSubscriptions(context: Context, addresses: Set<String>) {
+            val editor = context.getSharedPreferences(SUBSCRIPTIONS, Context.MODE_PRIVATE).edit()
+            for (profile in PointerMode.entries.filter { it.lowEnergy }) {
+                for (address in addresses) {
+                    val key = "${profile.name}/$address"
+                    editor.remove(key).remove("$key/layout").remove("$key/boot").remove("$key/radio")
+                }
+            }
+            editor.apply()
+        }
+
         const val TAG = "AuraBleKeyboard"
         const val REPORT_INPUT: Byte = 1
         const val REPORT_OUTPUT: Byte = 2

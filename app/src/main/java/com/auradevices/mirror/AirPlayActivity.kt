@@ -50,6 +50,7 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
     private var receiverNetwork: Network? = null
     private val discoveryRetry = Runnable { refreshDiscovery() }
     private var prioritizingBluetoothInput = false
+    private val finishBluetoothInputSearch = Runnable { resumeAirPlayBluetoothDiscovery() }
     private val connections by lazy { getSystemService(ConnectivityManager::class.java) }
     private val wifiChanges = object : ConnectivityManager.NetworkCallback() {
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = updateNetwork()
@@ -86,13 +87,13 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
         controls.onNavigationLayoutChanged = mirrorWindow::refreshControls
         controls.onIpadInputSearch = ::prioritizeBluetoothInputDiscovery
         controls.onIpadInputReady = ::resumeAirPlayBluetoothDiscovery
-        controls.addIpadInputSetup(screen.waiting)
         screen.waiting.addAction(mirrorCard().apply {
             addView(mirrorText("화면 미러링", 18f, 24f, medium = true))
             addView(receiverLabel)
             addView(receiverGuide)
             addView(status)
         })
+        controls.addIpadInputSetup(screen.waiting)
         keyboardFocus = IpadKeyboardFocusProbe(video, { videoSurface }, controls::updateIpadKeyboardFocus)
         controls.addControls(screen.controls) {
             stopReceiver()
@@ -128,10 +129,10 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
             swipeScroll = controls::scrollSwipe,
             prepare = controls::preparePointer,
             send = { action, point ->
-                if (action == TouchAction.TAP && controls.ipadAutoKeyboardEnabled && controls.canPoint()) {
-                    keyboardFocus.beforeRemoteTap()
-                }
                 controls.point(action, point)
+                if (action == TouchAction.TAP && controls.ipadAutoKeyboardEnabled && controls.canPoint()) {
+                    keyboardFocus.afterRemoteTap()
+                }
             },
         )
         picture.onGeometryChanged = {
@@ -146,6 +147,11 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
         picture.setOnTouchListener(input)
         picture.setOnGenericMotionListener { _, event ->
             val position = picture.bounds?.map(event.x, event.y, false)
+            if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+                return@setOnGenericMotionListener controls.moveRelativePointer(
+                    position.takeIf { event.actionMasked == MotionEvent.ACTION_HOVER_MOVE },
+                )
+            }
             if (event.actionMasked != MotionEvent.ACTION_SCROLL || position == null) return@setOnGenericMotionListener false
             val delta = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
             delta.isFinite() && delta != 0f && controls.scroll(delta.roundToInt().takeIf { it != 0 } ?: delta.sign.toInt(), position)
@@ -169,6 +175,7 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
 
     override fun onStop() {
         started = false
+        resumeAirPlayBluetoothDiscovery()
         connections.unregisterNetworkCallback(wifiChanges)
         unregisterReceiver(bluetoothChanges)
         stopReceiver()
@@ -189,6 +196,8 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
             input.cancel()
             controls.cancelPointer()
             keyboardFocus.cancel()
+        } else if (hasFocus && started) {
+            controls.frameReady()
         }
     }
 
@@ -286,6 +295,7 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
         })
         playback = renderer
         server = receiver
+        if (prioritizingBluetoothInput) receiver.pauseBluetoothDiscoveryForInput(true)
         receiverNetwork = network
         scheduleDiscoveryRetry()
         serverWorker.execute {
@@ -307,7 +317,6 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
     private fun stopReceiver() {
         clearPicture(ended = true)
         picture.removeCallbacks(discoveryRetry)
-        prioritizingBluetoothInput = false
         playback?.close()
         playback = null
         controls.bindAudioControls(null)
@@ -342,12 +351,14 @@ internal class AirPlayActivity : ComponentActivity(), TextureView.SurfaceTexture
     }
 
     private fun prioritizeBluetoothInputDiscovery() {
-        val receiver = server ?: return
         prioritizingBluetoothInput = true
-        receiver.pauseBluetoothDiscoveryForInput(true)
+        server?.pauseBluetoothDiscoveryForInput(true)
+        picture.removeCallbacks(finishBluetoothInputSearch)
+        picture.postDelayed(finishBluetoothInputSearch, 120_000)
     }
 
     private fun resumeAirPlayBluetoothDiscovery() {
+        picture.removeCallbacks(finishBluetoothInputSearch)
         if (!prioritizingBluetoothInput) return
         prioritizingBluetoothInput = false
         server?.pauseBluetoothDiscoveryForInput(false)

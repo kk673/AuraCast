@@ -14,16 +14,15 @@ import kotlin.math.roundToInt
 internal class IpadKeyboardFocusProbe(
     private val video: View,
     private val videoSurface: () -> Surface?,
-    private val onFocus: (visible: Boolean, appearedAfterTap: Boolean) -> Unit,
+    private val onFocus: (visible: Boolean) -> Unit,
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private val sample = Runnable { requestSample(beforeTap = false) }
+    private val sample = Runnable { requestSample() }
     private var source: Rect? = null
     private var bitmap: Bitmap? = null
     private var pixels = IntArray(0)
     private var generation = 0
     private var copying = false
-    private var beforeHint: Boolean? = null
     private var lastHint: Boolean? = null
     private var samples = 0
 
@@ -44,28 +43,26 @@ internal class IpadKeyboardFocusProbe(
         }
     }
 
-    fun beforeRemoteTap() {
+    fun afterRemoteTap() {
         if (source == null) return
         cancel()
-        requestSample(beforeTap = true)
         handler.postDelayed(sample, FIRST_SAMPLE_DELAY_MS)
     }
 
     fun cancel() {
         generation++
         handler.removeCallbacks(sample)
-        beforeHint = null
         lastHint = null
         samples = 0
     }
 
-    private fun requestSample(beforeTap: Boolean) {
+    private fun requestSample() {
         val rect = source ?: return
         val target = bitmap ?: return
         val surface = videoSurface()?.takeIf { it.isValid } ?: return
         if (!video.hasWindowFocus()) return
         if (copying) {
-            if (!beforeTap) handler.postDelayed(sample, 40)
+            handler.postDelayed(sample, 40)
             return
         }
         val request = generation
@@ -76,18 +73,14 @@ internal class IpadKeyboardFocusProbe(
                 if (request == generation && result == PixelCopy.SUCCESS && video.hasWindowFocus()) {
                     target.getPixels(pixels, 0, target.width, 0, 0, target.width, target.height)
                     val hint = IpadKeyboardHint.isVisible(pixels, target.width, target.height)
-                    if (beforeTap) {
-                        beforeHint = hint
-                    } else {
-                        samples++
-                        if (hint == lastHint) {
-                            val appeared = hint && beforeHint == false
-                            MirrorLog.detail("AuraIpadFocus") { "iPad keyboard bar visible=$hint appeared=$appeared" }
-                            onFocus(hint, appeared)
-                        } else if (samples < 3) {
-                            lastHint = hint
-                            handler.postDelayed(sample, CONFIRMATION_DELAY_MS)
-                        }
+                    samples++
+                    val confirmed = hint == lastHint && (hint || samples >= MAX_SAMPLES)
+                    if (confirmed) {
+                        MirrorLog.detail("AuraIpadFocus") { "iPad keyboard bar visible=$hint" }
+                        onFocus(hint)
+                    } else if (samples < MAX_SAMPLES) {
+                        lastHint = hint
+                        handler.postDelayed(sample, CONFIRMATION_DELAY_MS)
                     }
                 } else if (request == generation) {
                     MirrorLog.detail("AuraIpadFocus") { "iPad keyboard bar sample unavailable ($result)" }
@@ -104,5 +97,6 @@ internal class IpadKeyboardFocusProbe(
         const val SCAN_ROWS = 66
         const val FIRST_SAMPLE_DELAY_MS = 420L
         const val CONFIRMATION_DELAY_MS = 220L
+        const val MAX_SAMPLES = 4
     }
 }
