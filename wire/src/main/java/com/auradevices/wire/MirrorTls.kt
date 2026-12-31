@@ -36,11 +36,13 @@ object MirrorTls {
     private const val QUALITY_70_VERSION = 9
     private const val DIRECT_TEXT_VERSION = 10
     private const val SCREEN_DIMMING_VERSION = 11
+    private const val SHORT_ENROLL_VERSION = 12
     private const val ENROLL = 1
     private const val CHECK = 2
     private const val SHARE = 3
     private const val SECRET_LENGTH = 32
     const val TIMEOUT_MS = 10000
+    const val SHORT_PAIRING_LIFETIME_MS = ShortPairing.LIFETIME_MS
 
     data class Session(
         val senderId: String?, val streaming: Boolean, val audio: Boolean = false, val quality: Boolean = false,
@@ -55,6 +57,11 @@ object MirrorTls {
 
     class Host internal constructor(val socket: SSLServerSocket, val identity: String, private val token: String) {
         val code: String get() = (identity.take(PIN_LENGTH) + token).chunked(4).joinToString("-")
+        private val shortPairing = ShortPairing()
+
+        fun openShortPairing() = shortPairing.open()
+        fun shortCode() = shortPairing.currentCode()
+        fun closeShortPairing() = shortPairing.close()
 
         fun acceptHello(input: DataInputStream, output: DataOutputStream, pairings: MirrorPairStore): Session {
             require(input.readInt() == VideoWire.MAGIC) { "지원하는 송신 앱이 아닙니다." }
@@ -77,6 +84,7 @@ object MirrorTls {
                     named = true, navigation = true, pcmAudio = true, supports70Percent = true, directText = true)
                 SCREEN_DIMMING_VERSION -> acceptRegistered(input, output, pairings, audio = true, quality = true,
                     named = true, navigation = true, pcmAudio = true, supports70Percent = true, screenDimming = true)
+                SHORT_ENROLL_VERSION -> acceptShortEnrollment(input, output, pairings)
                 else -> throw IllegalArgumentException("송신 앱과 수신 앱의 버전이 다릅니다.")
             }
         }
@@ -88,6 +96,33 @@ object MirrorTls {
             output.writeBoolean(accepted)
             output.flush()
             require(accepted) { "연결 코드가 다릅니다." }
+        }
+
+        private fun acceptShortEnrollment(
+            input: DataInputStream,
+            output: DataOutputStream,
+            pairings: MirrorPairStore,
+        ): Session {
+            val attempt = shortPairing.begin()
+            output.writeBoolean(attempt != null)
+            output.flush()
+            requireNotNull(attempt) { "AURA에서 새 연결 코드를 여세요." }
+            PairingPake.confirm(input, output, attempt.code, identity, receiver = true)
+            val accepted = shortPairing.complete(attempt)
+            output.writeBoolean(accepted)
+            output.flush()
+            require(accepted) { "연결 코드가 만료됐습니다." }
+            return saveEnrollment(output, pairings)
+        }
+
+        private fun saveEnrollment(output: DataOutputStream, pairings: MirrorPairStore): Session {
+            val id = UUID.randomUUID().toString()
+            val secret = ByteArray(SECRET_LENGTH).also(SecureRandom()::nextBytes)
+            pairings.authorizeSender(id, secret)
+            output.writeUTF(id)
+            output.write(secret)
+            output.flush()
+            return Session(id, streaming = false)
         }
 
         private fun acceptRegistered(
@@ -107,13 +142,7 @@ object MirrorTls {
             if (audio) require(request == SHARE)
             if (request == ENROLL) {
                 checkCode(input, output)
-                val id = UUID.randomUUID().toString()
-                val secret = ByteArray(SECRET_LENGTH).also(SecureRandom()::nextBytes)
-                pairings.authorizeSender(id, secret)
-                output.writeUTF(id)
-                output.write(secret)
-                output.flush()
-                return Session(id, streaming = false)
+                return saveEnrollment(output, pairings)
             }
             require(request == CHECK || request == SHARE) { "지원하지 않는 연결 요청입니다." }
             val id = input.readUTF()
@@ -159,12 +188,18 @@ object MirrorTls {
         }
     }
 
-    fun client(code: String): SSLSocket = pinnedClient(normalizeCode(code).take(PIN_LENGTH))
-
     fun registeredClient(receiver: MirrorPairStore.Receiver): SSLSocket = pinnedClient(receiver.identity)
 
     private fun pinnedClient(expectedPin: String): SSLSocket {
         val pin = expectedPin.toByteArray(Charsets.US_ASCII)
+        return clientSocket { cert ->
+            if (!MessageDigest.isEqual(pin, fingerprint(cert).take(pin.size).toByteArray(Charsets.US_ASCII))) {
+                throw CertificateException("AURA 연결 코드가 다릅니다.")
+            }
+        }
+    }
+
+    private fun clientSocket(checkServer: (X509Certificate) -> Unit): SSLSocket {
         val verifier = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) {
@@ -173,9 +208,7 @@ object MirrorTls {
             override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
                 val cert = chain.firstOrNull() ?: throw CertificateException("Missing AURA certificate")
                 cert.checkValidity()
-                if (!MessageDigest.isEqual(pin, fingerprint(cert).take(pin.size).toByteArray(Charsets.US_ASCII))) {
-                    throw CertificateException("AURA 연결 코드가 다릅니다.")
-                }
+                checkServer(cert)
             }
         }
         val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(verifier), null) }
@@ -192,20 +225,38 @@ object MirrorTls {
         require(input.readBoolean()) { "연결 코드가 다릅니다." }
     }
 
-    fun enroll(client: SSLSocket, code: String, name: String): MirrorPairStore.Receiver {
-        val output = DataOutputStream(client.outputStream)
-        val input = DataInputStream(client.inputStream)
-        output.writeInt(VideoWire.MAGIC)
-        output.writeByte(REGISTERED_VERSION)
-        output.writeByte(ENROLL)
-        output.write(normalizeCode(code).takeLast(TOKEN_LENGTH).toByteArray(Charsets.US_ASCII))
-        output.flush()
-        require(input.readBoolean()) { "연결 코드가 다릅니다." }
-        val senderId = input.readUTF()
-        require(UUID.fromString(senderId).toString() == senderId)
-        val secret = ByteArray(SECRET_LENGTH).also(input::readFully)
-        val identity = fingerprint(client.session.peerCertificates.first() as X509Certificate)
-        return MirrorPairStore.Receiver(identity, name, senderId, secret)
+    fun enrollAt(endpoint: InetSocketAddress, code: String, name: String): MirrorPairStore.Receiver {
+        val normalized = normalizeEnrollmentCode(code)
+        val short = normalized.length == ShortPairing.CODE_LENGTH
+        // Only short enrollment can open a provisional TLS socket. The peer certificate
+        // is authenticated by J-PAKE before any registration information is accepted.
+        val connection = if (short) clientSocket {} else pinnedClient(normalized.take(PIN_LENGTH))
+        return connection.use { client ->
+            client.soTimeout = TIMEOUT_MS
+            client.connect(endpoint, TIMEOUT_MS)
+            client.startHandshake()
+            val identity = fingerprint(client.session.peerCertificates.first() as X509Certificate)
+            val output = DataOutputStream(client.outputStream)
+            val input = DataInputStream(client.inputStream)
+            output.writeInt(VideoWire.MAGIC)
+            if (short) {
+                output.writeByte(SHORT_ENROLL_VERSION)
+                output.flush()
+                require(input.readBoolean()) { "AURA에서 새 연결 코드를 여세요." }
+                PairingPake.confirm(input, output, normalized, identity, receiver = false)
+                require(input.readBoolean()) { "연결 코드가 만료됐습니다." }
+            } else {
+                output.writeByte(REGISTERED_VERSION)
+                output.writeByte(ENROLL)
+                output.write(normalized.takeLast(TOKEN_LENGTH).toByteArray(Charsets.US_ASCII))
+                output.flush()
+                require(input.readBoolean()) { "연결 코드가 다릅니다." }
+            }
+            val senderId = input.readUTF()
+            require(UUID.fromString(senderId).toString() == senderId)
+            val secret = ByteArray(SECRET_LENGTH).also(input::readFully)
+            MirrorPairStore.Receiver(identity, name, senderId, secret)
+        }
     }
 
     fun sendRegisteredHello(
@@ -257,11 +308,20 @@ object MirrorTls {
         require(accepted) { "저장한 연결을 다시 등록하세요." }
     }
 
-    fun normalizeCode(code: String): String = code.filterNot { it == '-' || it.isWhitespace() }.uppercase().also {
+    fun normalizeEnrollmentCode(code: String): String = cleanCode(code).also {
+        require((it.length == ShortPairing.CODE_LENGTH || it.length == PIN_LENGTH + TOKEN_LENGTH) &&
+            it.all { c -> c in '0'..'9' || c in 'A'..'F' }) {
+            "AURA에 표시된 8자리 연결 코드를 입력하세요."
+        }
+    }
+
+    private fun normalizeCode(code: String): String = cleanCode(code).also {
         require(it.length == PIN_LENGTH + TOKEN_LENGTH && it.all { c -> c in '0'..'9' || c in 'A'..'F' }) {
             "AURA 화면에 표시된 연결 코드 24자를 입력하세요."
         }
     }
+
+    private fun cleanCode(code: String): String = code.filterNot { it == '-' || it.isWhitespace() }.uppercase()
 
     fun address(input: String): Inet4Address {
         val parts = input.trim().split('.')

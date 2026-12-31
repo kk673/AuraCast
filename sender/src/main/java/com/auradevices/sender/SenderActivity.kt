@@ -171,7 +171,7 @@ internal class SenderActivity : Activity() {
         deviceList.addView(devices, LinearLayout.LayoutParams(-1, -2))
         append(deviceList)
         address = field(R.id.receiver_address, "AURA IPv4 주소", InputType.TYPE_CLASS_PHONE)
-        code = field(R.id.receiver_code, "연결 코드", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        code = field(R.id.receiver_code, "8자리 연결 코드", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         addressError = fieldError(address)
         codeError = fieldError(code)
         send = button("화면 공유 시작", accent = true, action = ::startSelected)
@@ -339,7 +339,7 @@ internal class SenderActivity : Activity() {
         } else selected ?: return
         val saved = candidate.identity?.let(pairings::receiver)
         val enteredCode = if (saved == null || code.text.isNotBlank()) {
-            runCatching { MirrorTls.normalizeCode(code.text.toString()) }.getOrElse {
+            runCatching { MirrorTls.normalizeEnrollmentCode(code.text.toString()) }.getOrElse {
                 showFieldError(code, codeError, "AURA에 표시된 연결 코드를 모두 입력하세요.")
                 return
             }
@@ -354,16 +354,15 @@ internal class SenderActivity : Activity() {
         showState()
         Thread({
             val attempt = runCatching {
-                val connection = if (enteredCode != null) MirrorTls.client(enteredCode)
-                    else MirrorTls.registeredClient(checkNotNull(saved))
-                connection.use { client ->
-                    client.soTimeout = MirrorTls.TIMEOUT_MS
-                    client.connect(InetSocketAddress(MirrorTls.address(candidate.address), candidate.port), MirrorTls.TIMEOUT_MS)
-                    client.startHandshake()
-                    if (enteredCode != null) {
-                        MirrorTls.enroll(client, enteredCode, candidate.name).also(pairings::saveReceiver)
-                    } else {
-                        val receiver = checkNotNull(saved)
+                val endpoint = InetSocketAddress(MirrorTls.address(candidate.address), candidate.port)
+                if (enteredCode != null) {
+                    MirrorTls.enrollAt(endpoint, enteredCode, candidate.name).also(pairings::saveReceiver)
+                } else {
+                    val receiver = checkNotNull(saved)
+                    MirrorTls.registeredClient(receiver).use { client ->
+                        client.soTimeout = MirrorTls.TIMEOUT_MS
+                        client.connect(endpoint, MirrorTls.TIMEOUT_MS)
+                        client.startHandshake()
                         MirrorTls.sendRegisteredHello(receiver, DataInputStream(client.inputStream),
                             DataOutputStream(client.outputStream), streaming = false)
                         if (receiver.name != candidate.name) receiver.copy(name = candidate.name).also(pairings::saveReceiver)
@@ -379,7 +378,7 @@ internal class SenderActivity : Activity() {
                     if (foreground) requestCapture(PendingCapture(receiver, candidate))
                 }.onFailure {
                     allowEnrollment = true
-                    status.text = "AURA 연결을 확인할 수 없습니다. 다시 검색하거나 새 연결 코드를 입력하세요."
+                    status.text = "AURA 연결을 확인할 수 없습니다. 수신 주소와 연결 코드를 확인하세요."
                 }
                 showState()
             }

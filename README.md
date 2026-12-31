@@ -1,8 +1,8 @@
-# AuraCast 0.3.1
+# AuraCast 0.3.4
 
 스마트폰이나 태블릿의 화면과 소리를 XREAL AURA로 보냅니다. AURA에서 손 핀치나 퍽으로 화면을 누르고 움직이거나 키보드로 글을 입력할 수 있습니다.
 
-XREAL AURA, 갤럭시 Z 폴드7, M1 iPad, iPhone 12 mini에서 확인했습니다.
+기존 버전의 화면 공유와 조작은 XREAL AURA, 갤럭시 Z 폴드7, M1 iPad, iPhone 12 mini에서 확인했습니다. 0.3.4에서는 AURA의 8자리 코드 표시와 재발급을 확인했습니다. 이 버전의 스마트폰 실기기 첫 등록은 아직 확인하지 않았습니다.
 
 ## 주요 기능
 
@@ -10,18 +10,18 @@ XREAL AURA, 갤럭시 Z 폴드7, M1 iPad, iPhone 12 mini에서 확인했습니�
 - **손 핀치와 퍽으로 조작** · AURA에 보이는 화면에서 탭, 드래그, 스크롤을 할 수 있습니다.
 - **AURA 키보드로 입력** · 한글·영문·숫자·기호를 입력할 수 있습니다. 지원되는 입력란에서는 키보드가 자동으로 열리며, 화면 아래 버튼으로 직접 열 수도 있습니다.
 - **화면 비율 자동 맞춤** · 휴대전화 화면의 크기나 방향이 바뀌면 미러링 창도 그 비율에 맞춰 바뀝니다.
-- **Android 연결 저장** · 처음 한 번 연결 코드를 입력하면 이후에는 저장된 AURA를 다시 찾습니다.
+- **Android 연결 저장** · 처음 한 번 8자리 코드를 입력하면 이후에는 저장된 AURA를 다시 찾습니다.
 - **영상과 소리 조절** · Android 미러링에서 화면 선명도와 움직임의 부드러움을 조절하고, 영상과 소리의 시간차를 맞출 수 있습니다.
 - **Android 밝기와 볼륨 조절** · 미러링 중 앱이 낮춘 휴대전화 화면 밝기와 볼륨은 공유가 끝나면 복원됩니다.
 
 ## 설치
 
-[GitHub 릴리스](https://github.com/kk673/AuraCast/releases)에서 기기에 맞는 APK를 받아 설치합니다. 두 기기를 같은 Wi-Fi에 연결하세요.
+기기에 맞는 APK를 받아 설치합니다. 기본 연결에서는 두 기기를 같은 Wi-Fi에 연결하세요. [GitHub 릴리스](https://github.com/kk673/AuraCast/releases)
 
 | 설치할 기기 | 버전 | APK |
 | --- | --- | --- |
-| XREAL AURA | 0.3.1 | `AuraCast_Xreal-Aura.apk` |
-| Android 스마트폰 | 0.3.0 | `AuraCast_Smartphone.apk` |
+| XREAL AURA | 0.3.4 | `AuraCast_Xreal-Aura.apk` |
+| Android 스마트폰 | 0.3.4 | `AuraCast_Smartphone.apk` |
 | iPhone·iPad | — | 별도 설치 없이 제어 센터에서 연결 |
 
 설치한 앱은 기기에서 **AuraCast**로 표시됩니다.
@@ -44,18 +44,20 @@ XREAL AURA, 갤럭시 Z 폴드7, M1 iPad, iPhone 12 mini에서 확인했습니�
 ## Android 연결
 
 1. AURA의 AuraCast에서 **Android**를 엽니다.
-2. 스마트폰의 AuraCast에서 화면에 표시된 AURA를 선택합니다. 처음 연결할 때는 AURA에 표시된 연결 코드를 입력한 뒤, 스마트폰의 화면 공유 요청을 승인합니다.
-3. 핀치나 퍽으로 조작하려면 스마트폰 앱의 **원격 조작 허용** 안내를 따라 **접근성 → 설치된 앱 → AuraCast**를 켭니다.
+2. 스마트폰의 AuraCast에서 화면에 표시된 AURA를 선택합니다. 양쪽이 0.3.4 이상이면 첫 등록 때 AURA의 **연결 코드 보기**에서 8자리 코드를 확인해 입력합니다. 코드는 2분 동안 한 번 사용할 수 있습니다. 이전 송신 앱으로 처음 등록할 때는 **이전 송신 앱용 24자리 코드**를 엽니다.
+3. 스마트폰의 화면 공유 요청을 승인합니다.
+4. 핀치나 퍽으로 조작하려면 스마트폰 앱의 **원격 조작 허용** 안내를 따라 **접근성 → 설치된 앱 → AuraCast**를 켭니다.
+
+VPN으로 연결할 때는 AURA의 **수신 주소** 메뉴에서 VPN 주소를 선택하고, 스마트폰의 **주소 직접 입력**에 해당 주소를 넣습니다. 스마트폰에서 그 VPN 주소에 접근할 수 있어야 합니다.
 
 **접근성 설정이 막혀 있으면** 스마트폰의 **설정 → 앱(애플리케이션) → AuraCast → 더보기(⋮) → 제한된 설정 허용**을 누른 뒤 접근성 화면으로 돌아가 AuraCast를 켜세요. [Android 도움말](https://support.google.com/android/answer/12623953?hl=ko)
 
 미러링 화면 아래에서 키보드를 열거나 **설정**을 눌러 영상 품질, 소리 싱크, 휴대전화 화면 밝기를 조절할 수 있습니다. 밝기 조절을 처음 켜면 스마트폰에서 시스템 설정 변경 권한을 요청합니다.
 
-## 0.3.1에서 달라진 점
+## 0.3.4에서 달라진 점
 
-- 한 번 연결한 iPhone·iPad에서 미러링을 다시 시작하면 저장된 Bluetooth 연결로 조작을 다시 이어갈 수 있습니다.
-- AURA에서 **키보드 입력**과 **핀치 입력** 상태를 따로 확인할 수 있습니다.
-- iPhone·iPad 화면 아래에 뒤로가기, 홈, 멀티태스킹, 제어 센터 버튼이 기본으로 표시됩니다. 표시 여부는 **설정 → 입력 → 하단 탐색 버튼**에서 바꿀 수 있습니다.
+- Android 첫 등록은 8자리 코드로 진행합니다. 기존의 저장된 연결은 재등록 없이 사용할 수 있습니다.
+- AURA는 기본으로 현재 Wi-Fi의 내부 주소에서 Android 화면을 받습니다. VPN 주소는 수신 주소 메뉴에서 선택할 수 있습니다.
 
 ## 소스 빌드와 APK 서명
 
@@ -70,7 +72,7 @@ XREAL AURA, 갤럭시 Z 폴드7, M1 iPad, iPhone 12 mini에서 확인했습니�
 JDK 21과 Android SDK Platform 36을 설치한 뒤 프로젝트 루트에서 실행합니다.
 
 ```powershell
-.\gradlew.bat :app:testReleaseUnitTest :app:assembleRelease :sender:assembleRelease
+.\gradlew.bat :wire:testDebugUnitTest :app:testReleaseUnitTest :app:assembleRelease :sender:assembleRelease
 ```
 
 macOS와 Linux에서는 `sh ./gradlew`에 같은 작업 이름을 붙입니다. 빌드 결과는 `app/build/outputs/apk/release/`와 `sender/build/outputs/apk/release/`에 생성됩니다. 설치용 APK는 Android Studio의 **Generate Signed Bundle / APK**에서 사용할 키로 서명한 뒤 위 표의 이름으로 저장합니다. 기존 설치본을 업데이트하려면 동일한 서명 키가 필요합니다.
