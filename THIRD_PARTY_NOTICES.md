@@ -17,7 +17,7 @@ AuraCast 공개판의 결합 소스는 GNU GPL 버전 3으로 배포합니다. �
 | SLF4J API 2.0.20 | MIT | 수신 앱의 로깅 API. [고지](app/src/main/assets/open-source/slf4j-api.txt) |
 | EdDSA-Java 0.3.0 | CC0-1.0 | 수신 앱의 Ed25519 서명 구현. [CC0 전문](app/src/main/assets/open-source/eddsa-CC0-1.0.txt) |
 | m3u8-parser 0.30 | MIT | 수신 앱의 HLS 목록 처리. [고지](app/src/main/assets/open-source/m3u8-parser.txt) |
-| Bouncy Castle Provider 1.87 | MIT | 0.3.4 수신·송신 앱의 8자리 첫 등록에 J-PAKE를 사용합니다. [고지](wire/src/main/assets/open-source/bouncy-castle-LICENSE.md) |
+| Bouncy Castle Provider 1.87 | MIT | 0.3.2 수신·송신 앱의 8자리 첫 등록에 J-PAKE를 사용합니다. [고지](wire/src/main/assets/open-source/bouncy-castle-LICENSE.md) |
 | AndroidX XR SceneCore 1.0.0, XR Runtime·ARCore OpenXR, AndroidX Activity·Core·Lifecycle 및 전이 의존성 | Apache-2.0 | 수신 앱의 공간 창과 수명주기 관리. [고지](app/src/main/assets/open-source/androidx-NOTICE.txt) · [원본 라이선스](https://android.googlesource.com/platform/frameworks/support/+/androidx-main/LICENSE.txt) · [Jetpack XR 네이티브 소스](https://github.com/google-ar/jetpack-xr-natives) |
 | Google Impress `com.google.ar:impress:1.0.0` | Apache-2.0 | SceneCore의 네이티브 렌더링 의존성. [Maven 메타데이터](https://dl.google.com/dl/android/maven2/com/google/ar/impress/1.0.0/impress-1.0.0.pom) |
 | Kotlin 표준 라이브러리 2.2.10, JetBrains Annotations 13.0 | Apache-2.0 | 수신·송신 앱 공통. [고지](wire/src/main/assets/open-source) |
