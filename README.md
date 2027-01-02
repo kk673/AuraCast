@@ -1,5 +1,86 @@
 # AuraCast 0.3.2
 
+[English](#auracast-032) · [한국어](#한국어)
+
+**Mirror the screen and audio from your Android phone, iPhone, or iPad to XREAL AURA.** Control your device with hand pinches, the AURA puck, or the AURA on-screen keyboard.
+
+Version 0.3.2 was verified on a Samsung Galaxy Z Fold7 and XREAL AURA.
+
+## Key features
+
+- **Screen and audio mirroring** from the AuraCast sender app on Android or from Control Center on iPhone and iPad.
+- **Direct input** for tapping, dragging, and scrolling on the mirrored screen with hand pinches or the puck.
+- **Keyboard input** for Korean, English, numbers, and symbols. The AURA keyboard opens automatically in supported fields and can also be opened from the bottom toolbar.
+- **Automatic screen sizing** when the source device rotates or changes its screen dimensions.
+- **Saved Android pairing** after entering an eight-character code on first connection.
+- **Mirroring settings** for Android resolution and frame rate, plus manual audio/video sync adjustment. The app restores phone brightness and volume after sharing ends if it lowered them during the session.
+
+## Install
+
+Download the APK for each device. For a standard connection, put both devices on the same Wi-Fi network. [Download AuraCast](https://github.com/kk673/AuraCast/releases)
+
+| Device | Install |
+| --- | --- |
+| XREAL AURA | `AuraCast_Xreal-Aura.apk` |
+| Android phone | `AuraCast_Smartphone.apk` |
+| iPhone or iPad | Use Screen Mirroring in Control Center. No sender app is required. |
+
+The app appears as **AuraCast** on both Android devices. Korean in-app labels are included below so you can find the corresponding controls.
+
+## Connect an Android phone
+
+1. Open AuraCast on XREAL AURA and select **Android**.
+2. Open AuraCast on your phone and select the AURA device shown in the list. For first-time pairing, open **Show connection code (연결 코드 보기)** on AURA and enter the eight-character code on your phone. The code can be used once within two minutes. Both apps must be on version 0.3.2 or later for short-code pairing. Older Android senders can use the **24-character code for older sender apps (이전 송신 앱용 24자리 코드)**.
+3. Approve the Android screen-sharing prompt. If you want to tap, drag, or scroll from AURA, select **Allow remote control (원격 조작 허용)** on your phone and enable **AuraCast** under **Settings → Accessibility → Installed apps**. Menu names can vary by phone.
+4. Use the keyboard button under the mirrored screen to type. Open **Settings (설정)** there to adjust video quality, audio/video sync, or phone screen brightness. Android asks for permission to modify system settings when you first use automatic dimming.
+
+For a VPN connection, select the VPN address in **Receiving address (수신 주소)** on AURA. Enter the same address under **Enter address manually (주소 직접 입력)** on your phone. The phone must be able to reach that VPN address.
+
+If Android blocks the Accessibility setting, open **Settings → Apps → AuraCast → More (⋮) → Allow restricted settings**, then return to Accessibility and enable AuraCast. [Android Help](https://support.google.com/android/answer/12623953?hl=en)
+
+## Connect an iPhone or iPad
+
+1. Open AuraCast on XREAL AURA and select **iPhone · iPad**.
+2. On the iPhone or iPad, open **Control Center → Screen Mirroring** and choose `AuraCast_XXXX`.
+3. To send input from AURA, open **Settings → Input → AURA Input Connection → Connect Bluetooth Input (Bluetooth 입력 연결)** below the mirrored screen. Allow nearby-device access on AURA if prompted.
+4. On the iPhone or iPad, open **Settings → Bluetooth**, choose the Bluetooth name shown by AuraCast, and accept the pairing request.
+
+For pointer control on iPhone, enable **Settings → Accessibility → Touch → AssistiveTouch**. [Apple Support](https://support.apple.com/en-us/111775)
+
+### Troubleshooting
+
+- **AURA is missing from Screen Mirroring.** On AURA, open **Not listed? (목록에 없나요?) → Refresh discovery (검색 갱신)**, then reopen the Screen Mirroring list on the iPhone or iPad.
+- **AURA is missing from Bluetooth settings.** Open **AURA Input Connection (AURA 입력 연결)** and select **Search Bluetooth again (Bluetooth 다시 검색)**.
+- **The screen is visible but input is unavailable.** Open **AURA Input Connection (AURA 입력 연결)**, check the keyboard and pinch input status, and select **Resend input information (입력이 안 될 때 · 입력 정보 다시 보내기)**.
+
+## Build from source
+
+Use JDK 21 and Android SDK Platform 36. Run the following from the repository root on Windows.
+
+```powershell
+.\gradlew.bat :app:assembleRelease :sender:assembleRelease
+```
+
+On macOS or Linux, use `sh ./gradlew :app:assembleRelease :sender:assembleRelease`. APKs are written to `app/build/outputs/apk/release/` and `sender/build/outputs/apk/release/`. Sign the APKs before installing. Use the original signing key to update an existing installation.
+
+| Module | Role |
+| --- | --- |
+| `app` | AURA receiver for Android streaming, AirPlay, audio and video playback, and input forwarding |
+| `sender` | Android sender for capture, encoding, input handling, and screen brightness |
+| `wire` | Shared Android transport, TLS pairing, and control messages |
+
+This project was developed with OpenAI Codex.
+
+## License
+
+AuraCast is distributed under the GNU General Public License v3.0. [GPLv3 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+---
+
+## 한국어
+
+# AuraCast 0.3.2
+
 스마트폰이나 태블릿의 화면과 소리를 XREAL AURA로 보냅니다. AURA에서 손 핀치나 퍽으로 화면을 누르고 움직이거나 키보드로 글을 입력할 수 있습니다.
 
 0.3.2는 갤럭시 Z 폴드7과 XREAL AURA에서 확인했습니다.
